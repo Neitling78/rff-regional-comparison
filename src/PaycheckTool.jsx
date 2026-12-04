@@ -13,6 +13,7 @@
 // when someone actually opens a PDF. isEvalSupported:false closes CVE-2024-4367.
 
 import { useState, useMemo } from "react";
+import { parseStub, analyze, isRosevilleStub, money as stubMoney, isoDate, CATS } from "./paystubParser.js";
 
 // ── Pay Audit unlock code ─────────────────────────────────────────────────────
 // SHA-256 of the code, so the code itself is not sitting in plain text in the bundle.
@@ -120,7 +121,7 @@ function useStyles(C) {
 }
 
 // ── Shared: open one or more PDFs and show what's in them ─────────────────────
-function StubReader({ C, files, setFiles, title }) {
+function StubReader({ C, files, setFiles, title, rawCollapsed, children }) {
   const S = useStyles(C);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -150,7 +151,7 @@ function StubReader({ C, files, setFiles, title }) {
   const view = files.map(f => ({
     ...f,
     rows: f.rows.filter(r =>
-      (!numbersOnly || r.cells.some(c => parseNum(c) !== null)) &&
+      (!numbersOnly || r.cells.some(c => stubMoney(c) !== null)) &&
       (!needle || r.cells.join(" ").toLowerCase().includes(needle))),
   }));
 
@@ -161,24 +162,15 @@ function StubReader({ C, files, setFiles, title }) {
     downloadCsv("paystub-data.csv", [head, ...body]);
   }
 
-  return (
-    <div style={S.card}>
-      <div style={S.h}>{title}</div>
-      <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
-        <label style={{ ...S.btn, display: "inline-block" }}>
-          {busy ? "Reading…" : "Open paystub PDF(s)"}
-          <input type="file" accept="application/pdf,.pdf" multiple onChange={onPick} style={{ display: "none" }} disabled={busy} />
+  const rawBlock = files.length > 0 && (
+    <>
+      <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center", marginTop: "10px" }}>
+        <input style={{ ...S.input, width: "200px" }} placeholder="Search (e.g. OVERTIME)" value={q} onChange={e => setQ(e.target.value)} />
+        <label style={{ fontSize: "13px", color: C.textMuted, display: "flex", gap: "5px", alignItems: "center" }}>
+          <input type="checkbox" checked={numbersOnly} onChange={e => setNumbersOnly(e.target.checked)} /> Only lines with numbers
         </label>
-        {files.length > 0 && <>
-          <input style={{ ...S.input, width: "200px" }} placeholder="Search (e.g. OVERTIME)" value={q} onChange={e => setQ(e.target.value)} />
-          <label style={{ fontSize: "13px", color: C.textMuted, display: "flex", gap: "5px", alignItems: "center" }}>
-            <input type="checkbox" checked={numbersOnly} onChange={e => setNumbersOnly(e.target.checked)} /> Only lines with numbers
-          </label>
-          <button style={S.btn2} onClick={exportAll}>Download as spreadsheet (CSV)</button>
-          <button style={S.btn2} onClick={() => { setFiles([]); setQ(""); }}>Clear</button>
-        </>}
+        <button style={S.btn2} onClick={exportAll}>Download every line (CSV)</button>
       </div>
-      {err && <div style={{ ...S.warn, marginTop: "10px" }}>{err}</div>}
       {view.map((f, fi) => (
         <div key={fi} style={{ marginTop: "16px" }}>
           <div style={{ fontSize: "13px", fontWeight: 700, color: C.text, marginBottom: "6px" }}>
@@ -192,7 +184,7 @@ function StubReader({ C, files, setFiles, title }) {
                     <tr key={ri}>
                       <td style={{ ...S.td, color: C.textDim, fontSize: "11px", width: "34px" }}>p{r.page}</td>
                       {r.cells.map((c, ci) => (
-                        <td key={ci} style={{ ...S.td, textAlign: parseNum(c) !== null ? "right" : "left", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{c}</td>
+                        <td key={ci} style={{ ...S.td, textAlign: stubMoney(c) !== null ? "right" : "left", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{c}</td>
                       ))}
                     </tr>
                   ))}
@@ -202,6 +194,25 @@ function StubReader({ C, files, setFiles, title }) {
           )}
         </div>
       ))}
+    </>
+  );
+
+  return (
+    <div style={S.card}>
+      <div style={S.h}>{title}</div>
+      <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
+        <label style={{ ...S.btn, display: "inline-block" }}>
+          {busy ? "Reading…" : files.length ? "Add more paystubs" : "Open paystub PDF(s)"}
+          <input type="file" accept="application/pdf,.pdf" multiple onChange={onPick} style={{ display: "none" }} disabled={busy} />
+        </label>
+        {files.length > 0 && <button style={S.btn2} onClick={() => { setFiles([]); setQ(""); }}>Clear</button>}
+        {files.length > 0 && <span style={{ fontSize: "12.5px", color: C.textDim }}>{files.length} file{files.length > 1 ? "s" : ""} open</span>}
+      </div>
+      {err && <div style={{ ...S.warn, marginTop: "10px" }}>{err}</div>}
+      {children}
+      {rawBlock && (rawCollapsed
+        ? <details style={{ marginTop: "18px" }}><summary style={{ cursor: "pointer", fontSize: "13px", fontWeight: 700, color: C.accent }}>Show every line on the stub</summary>{rawBlock}</details>
+        : rawBlock)}
     </div>
   );
 }
@@ -209,16 +220,273 @@ function StubReader({ C, files, setFiles, title }) {
 // ═════════════════════════════════════════════════════════════════════════════
 // PART A — MY PAYCHECK (public)
 // ═════════════════════════════════════════════════════════════════════════════
+const hrs2 = v => (v == null || isNaN(v)) ? "—" : v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const pct = v => (v == null || isNaN(v)) ? "—" : v.toFixed(2) + "%";
+
+function analyzeFiles(files) {
+  const out = [], seen = new Set(), dupes = [], unknown = [];
+  for (const f of files) {
+    if (!f.rows.length) continue;
+    if (!isRosevilleStub(f.rows)) { unknown.push(f.name); continue; }
+    const a = analyze(parseStub(f.rows));
+    const key = (a.info.periodStart || "") + "|" + (a.info.checkDate || "");
+    if (seen.has(key)) { dupes.push(f.name); continue; }
+    seen.add(key);
+    out.push({ file: f.name, a, sortKey: isoDate(a.info.checkDate) });
+  }
+  out.sort((x, y) => (x.sortKey < y.sortKey ? -1 : 1));
+  return { stubs: out, dupes, unknown };
+}
+
+function Tile({ C, label, value, sub, color }) {
+  return (
+    <div style={{ flex: "1 1 150px", background: C.card, border: `1px solid ${C.border}`, borderRadius: "10px", padding: "12px 14px" }}>
+      <div style={{ fontSize: "10.5px", fontWeight: 800, letterSpacing: "0.06em", textTransform: "uppercase", color: C.textDim }}>{label}</div>
+      <div style={{ fontSize: "22px", fontWeight: 800, color: color || C.text, fontVariantNumeric: "tabular-nums", marginTop: "2px" }}>{value}</div>
+      {sub && <div style={{ fontSize: "11.5px", color: C.textMuted, marginTop: "2px" }}>{sub}</div>}
+    </div>
+  );
+}
+
+function MiniTable({ C, head, rows, foot, right = [] }) {
+  const S = useStyles(C);
+  return (
+    <div style={{ overflowX: "auto" }}>
+      <table style={{ borderCollapse: "collapse", width: "100%" }}>
+        <thead><tr>{head.map((h, i) => <th key={i} style={{ ...S.th, textAlign: i && right.includes(i) ? "right" : "left" }}>{h}</th>)}</tr></thead>
+        <tbody>
+          {rows.map((r, ri) => (
+            <tr key={ri}>{r.map((c, ci) => <td key={ci} style={{ ...S.td, textAlign: right.includes(ci) ? "right" : "left", fontVariantNumeric: "tabular-nums" }}>{c}</td>)}</tr>
+          ))}
+          {foot && <tr>{foot.map((c, ci) => <td key={ci} style={{ ...S.td, fontWeight: 800, textAlign: right.includes(ci) ? "right" : "left", fontVariantNumeric: "tabular-nums" }}>{c}</td>)}</tr>}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Block({ C, title, children, note }) {
+  const S = useStyles(C);
+  return (
+    <div style={{ marginTop: "20px" }}>
+      <div style={{ ...S.h, borderBottom: `1px solid ${C.border}`, paddingBottom: "5px" }}>{title}</div>
+      {children}
+      {note && <div style={{ fontSize: "12px", color: C.textMuted, marginTop: "6px", lineHeight: 1.5 }}>{note}</div>}
+    </div>
+  );
+}
+
+function StubSummary({ C, a }) {
+  const S = useStyles(C);
+  const totalDed = (a.pretax || 0) + (a.taxes || 0) + (a.vol || 0);
+  const totalDedYtd = (a.ytd.pretax || 0) + (a.ytd.taxes || 0) + (a.ytd.vol || 0);
+  // FLSA overtime (incentive rate) is a premium on hours already counted, so it is not added again.
+  const hoursPaid = a.hoursLines.filter(h => !/^FLSA Overtime/i.test(h.name)).reduce((x, h) => x + (h.hours || 0), 0);
+  const cat = k => a.byCat[k] || { cur: 0, ytd: 0, lines: [] };
+  const lineOf = re => { const l = Object.values(a.byCat).flatMap(c => c.lines).find(e => re.test(e.name)); return l || { cur: 0, ytd: 0 }; };
+  const flsa64 = a.flsaLines.find(h => /over 64/i.test(h.name));
+  const flsaInc = a.flsaLines.find(h => /^FLSA Overtime/i.test(h.name));
+  const otLine = lineOf(/^Overtime 1[._]?5/i);
+  const p = a.pers;
+
+  return (
+    <div style={{ marginTop: "18px", border: `1px solid ${C.border}`, borderRadius: "12px", padding: "16px 18px", background: "rgba(255,255,255,0.6)" }}>
+      {/* header */}
+      <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", alignItems: "baseline" }}>
+        <div style={{ fontFamily: "'Source Serif 4',Georgia,serif", fontSize: "20px", fontWeight: 700, color: C.text }}>
+          Pay period {a.info.periodStart} – {a.info.periodEnd}
+        </div>
+        <div style={{ fontSize: "13px", color: C.textMuted }}>
+          Paid {a.info.checkDate} · {a.info.jobTitle || ""} · hourly rate {a.info.hourlyRate != null ? "$" + a.info.hourlyRate.toFixed(4) : "—"}
+        </div>
+      </div>
+      <div style={{ marginTop: "8px", fontSize: "13px", fontWeight: 700, color: a.issues.length ? C.danger : C.green }}>
+        {a.issues.length ? "⚠ Something on this stub doesn't add up:" : "✓ This stub adds up — every line, the totals, and the deposits all reconcile."}
+      </div>
+      {a.issues.length > 0 && <ul style={{ margin: "4px 0 0", paddingLeft: "20px", fontSize: "13px", color: C.danger }}>{a.issues.map((x, i) => <li key={i}>{x}</li>)}</ul>}
+
+      {/* tiles */}
+      <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", marginTop: "14px" }}>
+        <Tile C={C} label="Gross pay" value={money(a.gross)} sub={`Year to date ${money(a.ytd.gross)}`} />
+        <Tile C={C} label="Deductions" value={money(totalDed)} sub={`Year to date ${money(totalDedYtd)}`} />
+        <Tile C={C} label="Net pay (deposited)" value={money(a.net)} sub={`Year to date ${money(a.ytd.net)}`} color={C.green} />
+        <Tile C={C} label="Hours paid" value={hrs2(hoursPaid)} sub={`${hrs2(a.hours.regular + a.hours.leaveTotal)} straight + ${hrs2(a.hours.ot + a.hours.flsa64)} OT`} />
+        <Tile C={C} label="PERS-reportable" value={p.normalReportable != null ? money(p.normalReportable + (p.specialReportable || 0)) : "—"} sub={p.plan ? `${p.plan} · derived, see below` : "No PERS lines found"} />
+      </div>
+      {a.imputed ? <div style={{ fontSize: "12px", color: C.textMuted, marginTop: "6px" }}>Gross includes {money(a.imputed)} of imputed earnings (life insurance over $50K and the City's 457 match counted as Medicare wages). That money is not paid to you; it is only taxed.</div> : null}
+
+      {/* hours */}
+      <Block C={C} title="Hours paid this period">
+        <MiniTable C={C} right={[1, 2, 3, 4]}
+          head={["Line", "Hours", "Rate", "× Multiple", "Amount"]}
+          rows={a.hoursLines.map(h => [h.name, hrs2(h.hours), h.rate != null ? "$" + h.rate.toFixed(4) : "—", h.mult != null ? h.mult.toFixed(3) : "—", money(h.amount)])}
+          foot={["Total", "", "", "", money(a.hoursLines.reduce((x, h) => x + (h.amount || 0), 0))]} />
+      </Block>
+
+      {/* overtime & FLSA */}
+      <Block C={C} title="Overtime and FLSA"
+        note="FLSA overtime (incentive rate) is the extra half-time owed because incentive pay raises your FLSA regular rate. FLSA over 64 hours is paid on hours over the threshold in the FLSA work period. Both lines are reported exactly as the City shows them.">
+        <MiniTable C={C} right={[1, 2, 3, 4, 5]}
+          head={["", "Hours", "Rate", "× Multiple", "This period", "Year to date"]}
+          rows={[
+            ["Overtime 1.5", hrs2(a.hours.ot), a.info.hourlyRate != null ? "$" + a.info.hourlyRate.toFixed(4) : "—", "1.500", money(otLine.cur), money(otLine.ytd)],
+            ["FLSA over 64 hours", hrs2(a.hours.flsa64), flsa64 ? "$" + flsa64.rate.toFixed(4) : "—", flsa64 ? flsa64.mult.toFixed(3) : "—", money(lineOf(/FLSA Over 64/i).cur), money(lineOf(/FLSA Over 64/i).ytd)],
+            ["FLSA overtime (incentive rate)", hrs2(a.hours.flsaInc), flsaInc ? "$" + flsaInc.rate.toFixed(4) : "—", flsaInc ? flsaInc.mult.toFixed(3) : "—", money(lineOf(/^FLSA Overtime/i).cur), money(lineOf(/^FLSA Overtime/i).ytd)],
+          ]}
+          foot={["All overtime pay", "", "", "", money(cat("ot").cur + cat("flsa64").cur + cat("flsaInc").cur), money(cat("ot").ytd + cat("flsa64").ytd + cat("flsaInc").ytd)]} />
+      </Block>
+
+      {/* leave */}
+      <Block C={C} title="Leave">
+        <div style={{ display: "flex", gap: "24px", flexWrap: "wrap" }}>
+          <div style={{ flex: "1 1 260px" }}>
+            <div style={{ fontSize: "12px", fontWeight: 700, color: C.textMuted, marginBottom: "4px" }}>Used this period</div>
+            {a.hours.leaveUsed.length
+              ? <MiniTable C={C} right={[1, 2]} head={["Type", "Hours", "Paid"]} rows={a.hours.leaveUsed.map(h => [h.name, hrs2(h.hours), money(h.amount)])} />
+              : <div style={{ fontSize: "13px", color: C.textMuted }}>No leave used.</div>}
+          </div>
+          <div style={{ flex: "1 1 220px" }}>
+            <div style={{ fontSize: "12px", fontWeight: 700, color: C.textMuted, marginBottom: "4px" }}>Balances after this check</div>
+            <MiniTable C={C} right={[1]} head={["Bank", "Hours"]} rows={a.leaveBalances.map(l => [l.name, hrs2(l.hours)])} />
+          </div>
+        </div>
+      </Block>
+
+      {/* incentives */}
+      <Block C={C} title="Incentives and special pay"
+        note={`Percent is of your straight-time pay this period (regular hours plus paid leave: ${money(a.straightPay)}). Lines ending in "NP" are non-pensionable and are paid on other earnings, so no percent is shown for them.`}>
+        <MiniTable C={C} right={[1, 2, 3]}
+          head={["Line", "This period", "% of straight time", "Year to date"]}
+          rows={cat("incent").lines.filter(e => e.cur || e.ytd).map(e => [e.name, money(e.cur), /\bNP$/.test(e.name) || !e.cur ? "—" : pct(e.cur / a.straightPay * 100), money(e.ytd)])}
+          foot={["Total incentives", money(cat("incent").cur), "", money(cat("incent").ytd)]} />
+      </Block>
+
+      {/* PERS */}
+      <Block C={C} title={`CalPERS (${p.plan || "not found"})`}
+        note={p.plan === "Classic"
+          ? "Reportable pay is worked out from your own contribution: the stub's PERS deduction ÷ the 9% Classic member rate. The ✓ means it matches the earnings lines that should be reported. Special compensation here is your incentives, Holiday Buy Up, uniform allowance and FLSA over 64. Overtime 1.5, FLSA overtime (incentive rate), Longevity NP and cafeteria/flex are not reported."
+          : p.plan ? "This page has only been checked against Classic stubs so far, so reportable pay isn't worked out for this plan yet. Your contributions below are straight from the stub." : "No PERS deduction lines were found on this stub."}>
+        {p.plan && <MiniTable C={C} right={[1, 2, 3]}
+          head={["", "This period", "Year to date", "Check"]}
+          rows={[
+            ...(p.plan === "Classic" ? [
+              ["Reportable — normal wages (derived)", money(p.normalReportable), money(p.normalReportableYtd), p.normalMatches ? "✓ matches regular + leave" : "✗ does not match " + money(p.normalLines)],
+              ["Reportable — special compensation (derived)", money(p.specialReportable), money(p.specialReportableYtd), p.specialMatches ? "✓ matches incentives & specials" : "✗ does not match " + money(p.specialLines)],
+            ] : []),
+            ["Your PERS contribution — normal", money(p.normalContrib), money(p.normalContribYtd), ""],
+            ["Your PERS contribution — special comp", money(p.specialContrib), money(p.specialContribYtd), ""],
+            ["City's PERS contribution", money(p.employerContrib), money(p.employerContribYtd), ""],
+          ]} />}
+      </Block>
+
+      {/* where the gross came from */}
+      <Block C={C} title="Where your gross pay came from">
+        <MiniTable C={C} right={[1, 2]}
+          head={["Category", "This period", "Year to date"]}
+          rows={CATS.filter(c => a.byCat[c.k] && (a.byCat[c.k].cur || a.byCat[c.k].ytd)).map(c => [c.label, money(a.byCat[c.k].cur), money(a.byCat[c.k].ytd)])}
+          foot={["Gross (stub)", money(a.gross), money(a.ytd.gross)]} />
+      </Block>
+
+      {/* deductions */}
+      <Block C={C} title="Deductions">
+        <div style={{ display: "flex", gap: "24px", flexWrap: "wrap" }}>
+          {[["Before tax", a.deductions.pretax, a.pretax], ["Taxes", a.deductions.tax, a.taxes], ["Other", a.deductions.vol, a.vol]].map(([t, list, tot]) => (
+            <div key={t} style={{ flex: "1 1 260px" }}>
+              <div style={{ fontSize: "12px", fontWeight: 700, color: C.textMuted, marginBottom: "4px" }}>{t}</div>
+              <MiniTable C={C} right={[1, 2]} head={["", "This period", "YTD"]} rows={list.map(d => [d.name, money(d.cur), money(d.ytd)])} foot={["Total", money(tot), ""]} />
+            </div>
+          ))}
+        </div>
+        <div style={{ fontSize: "12px", color: C.textMuted, marginTop: "8px" }}>
+          Taxable wages this period: federal {money(a.fedTaxable)}, state {money(a.stateTaxable)}.
+          {" "}The City also paid {money(a.deductions.city.reduce((x, d) => x + (d.cur || 0), 0))} on your behalf ({a.deductions.city.filter(d => d.cur).map(d => d.name).join(", ")}).
+        </div>
+      </Block>
+    </div>
+  );
+}
+
+
+function MultiSummary({ C, stubs }) {
+  const S = useStyles(C);
+  const rows = [
+    ["Gross pay", a => a.gross, money],
+    ["Net pay", a => a.net, money],
+    ["Total deductions", a => (a.pretax || 0) + (a.taxes || 0) + (a.vol || 0), money],
+    ["Regular hours", a => a.hours.regular, hrs2],
+    ["Leave hours used", a => a.hours.leaveTotal, hrs2],
+    ["Overtime 1.5 hours", a => a.hours.ot, hrs2],
+    ["Overtime 1.5 pay", a => (a.byCat.ot || {}).cur || 0, money],
+    ["FLSA over 64 hours", a => a.hours.flsa64, hrs2],
+    ["FLSA over 64 pay", a => (a.byCat.flsa64 || {}).cur || 0, money],
+    ["FLSA (incentive) hours", a => a.hours.flsaInc, hrs2],
+    ["FLSA (incentive) pay", a => (a.byCat.flsaInc || {}).cur || 0, money],
+    ["Incentives & special pay", a => (a.byCat.incent || {}).cur || 0, money],
+    ["Holiday pay", a => (a.byCat.holiday || {}).cur || 0, money],
+    ["PERS-reportable (derived)", a => a.pers.normalReportable != null ? a.pers.normalReportable + (a.pers.specialReportable || 0) : null, money],
+    ["Your PERS contribution", a => (a.pers.normalContrib || 0) + (a.pers.specialContrib || 0), money],
+    ["457 deferred comp", a => a.keyDeds.deferredComp, money],
+    ["Union dues", a => a.keyDeds.dues, money],
+  ];
+  function exportSummary() {
+    const head = ["", ...stubs.map(s => `${s.a.info.periodStart}-${s.a.info.periodEnd}`), "Total"];
+    const body = rows.map(([label, f]) => {
+      const vals = stubs.map(s => f(s.a));
+      return [label, ...vals.map(v => v == null ? "" : (+v).toFixed(2)), vals.reduce((x, v) => x + (v || 0), 0).toFixed(2)];
+    });
+    downloadCsv("paycheck-summary.csv", [head, ["Check date", ...stubs.map(s => s.a.info.checkDate), ""], ...body]);
+  }
+  return (
+    <div style={{ marginTop: "18px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+        <div style={S.h}>All {stubs.length} pay periods side by side</div>
+        <button style={S.btn2} onClick={exportSummary}>Download summary (CSV)</button>
+      </div>
+      <div style={{ overflowX: "auto", border: `1px solid ${C.border}`, borderRadius: "8px" }}>
+        <table style={{ borderCollapse: "collapse", width: "100%" }}>
+          <thead><tr>
+            <th style={S.th}>Check date</th>
+            {stubs.map((s, i) => <th key={i} style={{ ...S.th, textAlign: "right" }}>{s.a.info.checkDate}</th>)}
+            <th style={{ ...S.th, textAlign: "right" }}>Total</th>
+          </tr></thead>
+          <tbody>
+            {rows.map(([label, f, fmt]) => {
+              const vals = stubs.map(s => f(s.a));
+              return (
+                <tr key={label}>
+                  <td style={{ ...S.td, fontWeight: 700, whiteSpace: "nowrap" }}>{label}</td>
+                  {vals.map((v, i) => <td key={i} style={{ ...S.td, textAlign: "right", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{fmt(v)}</td>)}
+                  <td style={{ ...S.td, textAlign: "right", fontWeight: 800, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{fmt(vals.reduce((x, v) => x + (v || 0), 0))}</td>
+                </tr>
+              );
+            })}
+            <tr>
+              <td style={{ ...S.td, fontWeight: 700 }}>Stub adds up?</td>
+              {stubs.map((s, i) => <td key={i} style={{ ...S.td, textAlign: "right", color: s.a.issues.length ? C.danger : C.green, fontWeight: 700 }}>{s.a.issues.length ? "⚠ " + s.a.issues.length : "✓"}</td>)}
+              <td style={S.td}></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div style={{ fontSize: "12px", color: C.textMuted, marginTop: "6px" }}>Totals cover only the stubs you opened. Duplicate pay periods are counted once. The full breakdown for each period is below.</div>
+    </div>
+  );
+}
+
 export function MyPaycheck({ C }) {
   const S = useStyles(C);
   const [files, setFiles] = useState([]);
+  const { stubs, dupes, unknown } = useMemo(() => analyzeFiles(files), [files]);
+  const [open, setOpen] = useState(null);
+  const shown = stubs.length === 1 ? stubs : stubs.filter((_, i) => open === i);
+
   return (
     <section style={{ marginTop: 0, paddingBottom: "12px" }}>
       <div className="wrap">
         <div className="sec-head">
           <div className="sec-tag">Members</div>
           <div style={{ fontFamily: "'Source Serif 4',Georgia,serif", fontSize: "26px", fontWeight: 700, color: C.text }}>My Paycheck</div>
-          <div className="sec-sub">Open your own paystub and pull out any number on it. Download it as a spreadsheet to track your pay over time.</div>
+          <div className="sec-sub">Open your City of Roseville paystubs and get a plain summary: gross and net, overtime, FLSA, leave, incentives, and what's being reported to CalPERS. The page also checks that every line on the stub adds up.</div>
         </div>
 
         <div style={{ ...S.privacy, marginTop: "14px" }}>
@@ -229,14 +497,27 @@ export function MyPaycheck({ C }) {
         <div style={S.card}>
           <div style={S.h}>How to use it</div>
           <ol style={{ ...S.p, paddingLeft: "20px" }}>
-            <li>Download your paystub as a PDF from the City's payroll self-service site.</li>
-            <li>Click <b>Open paystub PDF(s)</b> below. You can open several pay periods at once.</li>
-            <li>Search for any line (overtime, holiday, longevity, PERS) or download everything as a spreadsheet.</li>
+            <li>Download your paystubs ("Statement of Earnings") as PDFs from the City's payroll self-service site.</li>
+            <li>Click <b>Open paystub PDF(s)</b>. Open one, or a whole stack. With more than one you get them side by side.</li>
+            <li>Download the summary as a spreadsheet if you want to keep it.</li>
           </ol>
-          <p style={{ ...S.p, marginBottom: 0 }}>Scanned or photographed stubs won't work — it needs the PDF the City's site gives you.</p>
         </div>
 
-        <StubReader C={C} files={files} setFiles={setFiles} title="Your paystub" />
+        <StubReader C={C} files={files} setFiles={f => { setFiles(f); setOpen(null); }} title="Your paystubs" rawCollapsed>
+          {unknown.length > 0 && <div style={{ ...S.warn, marginTop: "10px" }}>Not a City of Roseville Statement of Earnings, so no summary: {unknown.join(", ")}. Its lines are still under "Show every line".</div>}
+          {dupes.length > 0 && <div style={{ ...S.warn, marginTop: "10px" }}>Skipped as duplicate pay periods: {dupes.join(", ")}</div>}
+          {stubs.length > 1 && <MultiSummary C={C} stubs={stubs} />}
+          {stubs.length > 1 && (
+            <div style={{ marginTop: "16px", display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+              <span style={{ fontSize: "12.5px", color: C.textMuted, fontWeight: 700 }}>Full breakdown for:</span>
+              {stubs.map((s, i) => (
+                <button key={i} onClick={() => setOpen(open === i ? null : i)}
+                  style={{ ...(open === i ? S.btn : S.btn2), padding: "4px 10px", fontSize: "12px" }}>{s.a.info.checkDate}</button>
+              ))}
+            </div>
+          )}
+          {shown.map((s, i) => <StubSummary key={s.file + i} C={C} a={s.a} />)}
+        </StubReader>
 
         <div style={S.card}>
           <div style={S.h}>Think you were paid wrong?</div>
@@ -336,10 +617,43 @@ function AuditWorkspace({ C, onLock }) {
   const [stubFiles, setStubFiles] = useState([]);
   const [stubAmt, setStubAmt] = useState({});
   const setRate = (k, v) => setRates(r => ({ ...r, [k]: v }));
+  const [fillNote, setFillNote] = useState("");
+  const auditStub = useMemo(() => {
+    const f = stubFiles.find(x => x.rows.length && isRosevilleStub(x.rows));
+    return f ? analyze(parseStub(f.rows)) : null;
+  }, [stubFiles]);
+
+  // Maps the City's earnings lines onto the audit's expected-pay lines. The mapping is
+  // spelled out on screen so nothing is silently folded in or left out.
+  const AUDIT_MAP = [
+    ["base",  /^Regular|Used\b/i,                         "Regular + leave used"],
+    ["long",  /^Longevity$/i,                              "Longevity"],
+    ["spec",  /Haz Mat Response Team Cert|Rescue Task Force Cert/i, "Haz Mat + Rescue Task Force cert"],
+    ["ed",    /^Educ/i,                                    "Education pay"],
+    ["other", /Engineer 5 Perc$|Captain|Paramedic License .* Cert$/i, "Rank + paramedic pay"],
+    ["ot",    /^Overtime 1[._]?5/i,                        "Overtime 1.5"],
+  ];
+  function fillFromStub() {
+    const a = auditStub; if (!a) return;
+    const lines = Object.values(a.byCat).flatMap(c => c.lines).filter(e => e.cur);
+    const used = new Set(); const next = {};
+    for (const [k, re] of AUDIT_MAP) {
+      const hit = lines.filter(e => re.test(e.name));
+      hit.forEach(e => used.add(e.name));
+      next[k] = hit.reduce((x, e) => x + e.cur, 0).toFixed(2);
+    }
+    setStubAmt(next);
+    if (a.info.periodStart) setPpStart(isoDate(a.info.periodStart));
+    if (a.info.periodEnd) setPpEnd(isoDate(a.info.periodEnd));
+    if (a.info.hourlyRate != null) setRate("base", String(a.info.hourlyRate));
+    const left = lines.filter(e => !used.has(e.name) && !/Life Insurance over 50K|Medicare Employer Wages/i.test(e.name));
+    setFillNote("Mapped: " + AUDIT_MAP.map(m => m[2]).join(" · ") + ". Not in this comparison: " +
+      (left.length ? left.map(e => `${e.name} ${money(e.cur)}`).join(", ") : "nothing") + ".");
+  }
 
   function clearAll() {
     setMember(""); setConsent(false); setPpStart(""); setPpEnd(""); setCycleStart("");
-    setRates(DEFAULT_RATES); setLines([blankLine()]); setPaste(""); setStubFiles([]); setStubAmt({});
+    setRates(DEFAULT_RATES); setLines([blankLine()]); setPaste(""); setStubFiles([]); setStubAmt({}); setFillNote("");
   }
 
   function importPaste() {
@@ -528,7 +842,18 @@ function AuditWorkspace({ C, onLock }) {
           </div>
 
           {/* 4. Stub */}
-          <StubReader C={C} files={stubFiles} setFiles={setStubFiles} title="4 · Member's paystub (read in this browser only)" />
+          <StubReader C={C} files={stubFiles} setFiles={setStubFiles} title="4 · Member's paystub (read in this browser only)" rawCollapsed>
+            {auditStub && (
+              <div style={{ marginTop: "12px", fontSize: "13px", color: C.text, lineHeight: 1.6 }}>
+                Stub for {auditStub.info.periodStart} – {auditStub.info.periodEnd} (paid {auditStub.info.checkDate}), hourly rate {auditStub.info.hourlyRate != null ? "$" + auditStub.info.hourlyRate.toFixed(4) : "—"}.
+                {" "}<span style={{ color: auditStub.issues.length ? C.danger : C.green, fontWeight: 700 }}>{auditStub.issues.length ? "⚠ " + auditStub.issues.join(" ") : "✓ Stub reconciles internally."}</span>
+                <div style={{ display: "flex", gap: "8px", marginTop: "8px", flexWrap: "wrap" }}>
+                  <button style={S.btn} onClick={fillFromStub}>Fill dates, rate and "On stub" column from this stub</button>
+                </div>
+                {fillNote && <div style={{ fontSize: "12px", color: C.textMuted, marginTop: "6px" }}>{fillNote}</div>}
+              </div>
+            )}
+          </StubReader>
 
           {/* 5. Comparison */}
           <div style={S.card}>
