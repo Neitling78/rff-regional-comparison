@@ -579,7 +579,7 @@ export const RECRUIT_ENTRY = {
   "City of Roseville": { cls:"Firefighter/Paramedic I-B (3353B), Step A", step1:8546.26, steps:9, topYear:8, vaca:168,
     eeRHSOverride:-0.01, cityRHSOverride:0,  deferredOverride:0,
     note:"Vacation: Ch.3 Art.I B - 'New employee to completion of 4th year', 6.462 hr/pay period, 7 shifts (168 hours); tops out at 288 only in the 20th year. Employee RHS ramps 1%/yr to a 5% cap (Ch.4 Art.II F), so a day-one hire pays 1%, not 5%. City RHS $100/mo does not start until 5 years of service (Ch.4 Art.II F(2)). Deferred comp 3% does not start until completion of year 5 (Ch.4 Art.V B). Step A to Step I is 9 steps on anniversary dates and is NOT automatic - it needs department head recommendation and City Manager approval." },
-  "City of Vacaville": { cls:"Firefighter/Paramedic I", step1:9029.05, steps:6, topYear:4, vaca:96,
+  "City of Vacaville": { cls:"Firefighter/Paramedic II (7085), Step 1", step1:10360.89, steps:5, topYear:4, vaca:96,
     note:"Firefighter/Paramedic I is a single-rate working class ($108,348.62/yr) ahead of the 5-step Firefighter/Paramedic II. Vacation: shift schedule, '0 up to 2 years of service - 96 hours'. Step 1 to Step 2 comes at SIX MONTHS, then annually. Schedule eff. 7/1/2026 and computed on the City's own 2,920-hour year." },
   "Sacramento Metro Fire": { cls:"Firefighter, Step 1", step1:7894.57, steps:5, topYear:4, vaca:168, derivedStep:true, vacaUnverified:true,
     note:"STEP 1 IS DERIVED, NOT PUBLISHED. Abram supplied the structure on 12/1/2026 - 5 steps, 5% between steps - and this is the top step $9,595.90 divided by 1.05^4 = $7,894.57. The District has never produced a usable MOU or salary schedule for this project; both PDFs in the LMA folder are webpage captures with no contract body. ENTRY VACATION 168 hrs/yr (14 hrs/month, months 1-24) per MOU Art.24.A.3, rising to 336 at 241+ months - but this came from a model summary of the MOU PDF, not verbatim contract text, because the fetch truncated before the leave articles. Treat as UNVERIFIED. It is corroborated by the same read returning sick leave 288 hrs/yr and holiday-in-lieu 144 hrs/yr, both of which match figures already in this file. Note also the 522 MOU ran 1/1/2023-12/31/2024 and was extended by side letter only through 6/30/2026, so Sac Metro is out of contract." },
@@ -693,6 +693,26 @@ export function buildAgencies(overrides={}, agenciesOn=null, dataset=DATA){
   CITY_KEYS.forEach(k=>pr[k]=pct55(incl,k));
   const rsv=rows.filter(r=>r.highlight), rest=rows.filter(r=>!r.highlight).sort((a,b)=>b.monthlyGross-a.monthlyGross);
   return [...rsv, pr, ...rest];
+}
+// ── Hazmat / rescue for the two comparison agencies that pay it broadly ─────────
+// computeCity defaults EVERY agency's operational incentive to zero and honours only an
+// explicit operationalPct override, which the UI passes for Roseville alone. The result is
+// that Roseville's 5% is measured and no comparable agency's is - though five of the eight
+// pay hazmat or rescue. MOU Ch.2 Art.I A(3) names the element "Maximum Education/
+// Certification Pay Available to All Employees (including Hazmat and Rescue)".
+// Only two comps clearly meet that "available to all employees" wording:
+//   Sacramento Metro Fire - 7% of base. Art. 50 is NOT legible in any published copy of
+//                           their MOU; this percentage is the dataset's, not contract text.
+//   City of Sacramento    - 5% of base. MOU Sec. 15.4(b), "Fire Captain and below ...
+//                           regularly assigned to a HAZMAT company". Their broadly open
+//                           tier is the 2.5% certificate pay of Sec. 15.4(d), capped at
+//                           sixty employees - the conservative reading of the same element.
+// These two hold 4th and 5th place on the City method, which is the interpolation bracket
+// for the 55th percentile, so they are the only agencies whose inclusion moves the target.
+export const LMA_SPECIAL_COMPS = ["Sacramento Metro Fire", "City of Sacramento"];
+export function lmaSpecialPct(name, dataset=DATA){
+  const a = dataset.find(x => x.name === name);
+  return (a && a.special && a.special.pct !== undefined) ? a.special.pct : 0;
 }
 export const COMP_KEYS=["tc_ffMedicMonthly","tc_ed","tc_special","tc_longevity","tc_deferred","tc_other","tc_uniforms","tc_holiday","tc_vacation","tc_sick","tc_eeRHS","tc_cityRHS","tc_medical","tc_dv","tc_ltd","tc_life","tc_ssMed","tc_pers"];
 

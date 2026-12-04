@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect, Fragment } from "react";
-import { buildRecruit, RECRUIT_COLUMNS, recruitDataset, AGENCY_INPUTS, buildAgencies, compute, COLUMNS, LOWER_IS_BETTER, AGENCY_NOTES, COLUMN_NOTES, buildTrueComp, TRUE_COLUMNS, solveTrueRaise, COMP_KEYS, AGENCY_RAW, MOU_LINKS, SALARY_LINKS, DEFAULT_ON_NAMES, DEFAULT_OFF_NAMES, CUSTOM_SPEC, customToRow, RANK_BASE_HRLY, buildRankComparison, pct55, COSUMNES_OPEB_NOTE, RAISE_CALC, VERIFIED_LOCKED, OPEN_ITEMS, ROSEVILLE_VERIFIED, ROSE_RANK_RATIO, RANK_INCENTIVES, RANK_OPEN_ITEMS, CLASSIC_PERS, CLASSIC_PERS_SRC, CLASSIC_PERS_NO_CITYPERS, RANK_LONGEVITY, RANK_LONGEVITY_UNSOURCED, PENSIONABLE_KEYS, PENSIONABLE_OTHER_NOTE, ROSEVILLE_SERVICE_PAY, verifiedDataset, verifiedDiff, verifiedImpact, FLSA_LEAVE, TIMEBANK_BRIEF, RETIREE_MEDICAL, retirementValue, pensionTierFor, RETIRE_SOURCES, PEPRA_CAP, UBL_TREATMENT } from "./agencyData.js";
+import { buildRecruit, RECRUIT_COLUMNS, recruitDataset, AGENCY_INPUTS, buildAgencies, compute, COLUMNS, LOWER_IS_BETTER, AGENCY_NOTES, COLUMN_NOTES, buildTrueComp, TRUE_COLUMNS, solveTrueRaise, COMP_KEYS, AGENCY_RAW, MOU_LINKS, SALARY_LINKS, DEFAULT_ON_NAMES, DEFAULT_OFF_NAMES, CUSTOM_SPEC, customToRow, RANK_BASE_HRLY, buildRankComparison, pct55, COSUMNES_OPEB_NOTE, LMA_SPECIAL_COMPS, lmaSpecialPct, RAISE_CALC, VERIFIED_LOCKED, OPEN_ITEMS, ROSEVILLE_VERIFIED, ROSE_RANK_RATIO, RANK_INCENTIVES, RANK_OPEN_ITEMS, CLASSIC_PERS, CLASSIC_PERS_SRC, CLASSIC_PERS_NO_CITYPERS, RANK_LONGEVITY, RANK_LONGEVITY_UNSOURCED, PENSIONABLE_KEYS, PENSIONABLE_OTHER_NOTE, ROSEVILLE_SERVICE_PAY, verifiedDataset, verifiedDiff, verifiedImpact, FLSA_LEAVE, TIMEBANK_BRIEF, RETIREE_MEDICAL, retirementValue, pensionTierFor, RETIRE_SOURCES, PEPRA_CAP, UBL_TREATMENT } from "./agencyData.js";
 import { MyPaycheck, PayAudit } from "./PaycheckTool.jsx";
 
 // ── BRAND LOGO ── IAFF Local 1592 crest (transparent PNG, embedded as a data URI).
@@ -531,6 +531,9 @@ export default function ComparisonTool() {
   // down and taking Roseville's City-method raise from 2.66% to 0.43%. That is the real
   // exposure if the City ever reads MOU Appendix C Section II.
   const [cosOpeb, setCosOpeb] = useState(false);
+  // Hazmat/rescue for Sac Metro + Sac City on the City LMA. Off by default: off reproduces
+  // the study exactly as the City reports it today.
+  const [compSpecial, setCompSpecial] = useState(false);
   // City LMA credits operational/special-ops pay to Roseville ONLY and gives every
   // comparison agency zero (computeCity never reads their `special` field). That cannot
   // be expressed by a column checkbox, so it used to be applied by silently rewriting
@@ -729,8 +732,11 @@ export default function ComparisonTool() {
       longevityPct: rsvLongevityOverride,
     };
     if (!cosOpeb) overrides["Cosumnes CSD"] = { ...overrides["Cosumnes CSD"], eeRHSOverride: 0 };
+    if (compSpecial) LMA_SPECIAL_COMPS.forEach(n => {
+      overrides[n] = { ...overrides[n], operationalPct: lmaSpecialPct(n, sharedDataset) };
+    });
     return buildAgencies(overrides, agenciesOnArr, sharedDataset);
-  }, [raises, rsvOperationalPct, agenciesOnArr, rsvLongevityOverride, sharedDataset, cosOpeb]);
+  }, [raises, rsvOperationalPct, agenciesOnArr, rsvLongevityOverride, sharedDataset, cosOpeb, compSpecial]);
 
   // Roseville's LIVE base, after whatever is typed into the City 55% tab's raise editor
   // (2028 LMA lever included). The Cost of Employee and OT Savings tabs read TC_BASE, so
@@ -747,8 +753,11 @@ export default function ComparisonTool() {
       longevityPct: rsvLongevityOverride,
     };
     if (!cosOpeb) overrides["Cosumnes CSD"] = { ...overrides["Cosumnes CSD"], eeRHSOverride: 0 };
+    if (compSpecial) LMA_SPECIAL_COMPS.forEach(n => {
+      overrides[n] = { ...overrides[n], operationalPct: lmaSpecialPct(n, sharedDataset) };
+    });
     return buildAgencies(overrides, agenciesOnArr, sharedDataset);
-  }, [raises, rsvOperationalPct, agenciesOnArr, rsvLongevityOverride, sharedDataset, cosOpeb]);
+  }, [raises, rsvOperationalPct, agenciesOnArr, rsvLongevityOverride, sharedDataset, cosOpeb, compSpecial]);
 
   const rsvAgency         = allAgencies.find(a => a.highlight);
   const percentileRow     = allAgencies.find(a => a.isPercentile);
@@ -905,6 +914,23 @@ export default function ComparisonTool() {
         {" "}employee contribution. <strong>Roseville&rsquo;s own 5% ($550.24/mo) is the largest of the nine.</strong> It can be argued out on the grounds that an irrevocable
         {" "}District trust is not a &ldquo;Retiree Health Savings Account&rdquo; under MOU Ch.2 Art.I A(3) &mdash; turn it off to see that reading &mdash; but that is a one-sided
         {" "}technicality, and it changes the City methodology not at all (2.66% either way).
+      </span>
+    </div>
+  );
+  const compSpecialChip = !admin ? null : (
+    <div style={{ marginTop:"8px" }}>
+      <button onClick={() => setCompSpecial(v => !v)} className="chip"
+        title={"MOU Ch.2 Art.I A(3) defines the element as \u201cMaximum Education/Certification Pay Available to All Employees (including Hazmat and Rescue)\u201d. The City method zeroes it for every comparison agency and measures it for Roseville only."}
+        style={{ background: compSpecial ? C.danger : C.card, color: compSpecial ? "#fff" : C.textMuted,
+                 border:`1.5px solid ${compSpecial ? C.danger : C.border}`, fontWeight:800, padding:"5px 11px", cursor:"pointer", fontSize:"11px" }}>
+        {compSpecial ? "\u25C9 Metro + Sac City hazmat/rescue \u2014 counted" : "\u25CB Metro + Sac City hazmat/rescue \u2014 excluded"}
+      </button>
+      <span style={{ fontSize:"11px", color:C.textDim, marginLeft:"10px" }}>
+        The City method measures hazmat and rescue for <strong>Roseville only</strong> &mdash; every comparison agency is carried at $0.00, though five of the eight pay it.
+        {" "}Sacramento Metro (7%) and Sacramento City (5%, MOU Sec. 15.4(b)) are the two whose certification reaches the workforce generally rather than a fixed number of
+        {" "}task-force slots, and they hold 4th and 5th place &mdash; the interpolation bracket, so they are the only agencies whose inclusion moves the 55th percentile.
+        {" "}<strong>Turning this on raises the target and the raise owed.</strong> Off reproduces the study exactly as the City reports it today.
+        {" "}Metro&rsquo;s Article 50 is not legible in any published copy of their MOU, so their 7% is the dataset&rsquo;s figure, not quoted contract text.
       </span>
     </div>
   );
@@ -2606,6 +2632,7 @@ export default function ComparisonTool() {
                   🔒 <strong style={{ color: C.green }}>Green + 🔒 = settled contract</strong>, shown read-only: 2026 for Roseville, Vacaville, Cosumnes, El Dorado Hills, Folsom, Rocklin &amp; Sacramento City; 2027 for Roseville (0%), El Dorado Hills (3%), Folsom (2.5%), Rocklin (2%), West Sacramento (4.52%) &amp; Lodi (3%); 2028 for El Dorado Hills (4%), Rocklin (1%) &amp; Lodi (3%). &nbsp;✏️ <strong style={{ color: C.blue }}>Editable</strong>: unsettled 2026/2027 raises, the remaining 2028 scenario raises, Roseville's 2028 LMA raise, and Roseville's Operational Incentive % (to model removing Hazmat/Rescue). &nbsp;Comparison agencies' 2028 raises are excluded from every calculation — survey date 9/1/2027.
                   {hasCustomRaises && <span style={{ color: C.danger }}> · Values modified — use ↺ Reset to restore.</span>}
                   {cosOpebChip}
+                  {compSpecialChip}
                 </div>
 
                 {pending.length > 0 && (
