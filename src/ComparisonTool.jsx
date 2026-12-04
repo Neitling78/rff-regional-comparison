@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect, Fragment } from "react";
-import { AGENCY_INPUTS, buildAgencies, compute, COLUMNS, LOWER_IS_BETTER, AGENCY_NOTES, COLUMN_NOTES, buildTrueComp, TRUE_COLUMNS, solveTrueRaise, COMP_KEYS, AGENCY_RAW, MOU_LINKS, SALARY_LINKS, RANK_BASE_HRLY, buildRankComparison, RAISE_CALC, VERIFIED_LOCKED, OPEN_ITEMS, ROSEVILLE_VERIFIED, ROSE_RANK_RATIO, RANK_INCENTIVES, RANK_OPEN_ITEMS, CLASSIC_PERS, CLASSIC_PERS_SRC, CLASSIC_PERS_NO_CITYPERS, RANK_LONGEVITY, RANK_LONGEVITY_UNSOURCED, PENSIONABLE_KEYS, PENSIONABLE_OTHER_NOTE, ROSEVILLE_SERVICE_PAY, verifiedDataset, verifiedDiff, verifiedImpact, FLSA_LEAVE, TIMEBANK_BRIEF, RETIREE_MEDICAL, retirementValue, pensionTierFor, RETIRE_SOURCES, PEPRA_CAP, UBL_TREATMENT } from "./agencyData.js";
+import { buildRecruit, RECRUIT_COLUMNS, recruitDataset, AGENCY_INPUTS, buildAgencies, compute, COLUMNS, LOWER_IS_BETTER, AGENCY_NOTES, COLUMN_NOTES, buildTrueComp, TRUE_COLUMNS, solveTrueRaise, COMP_KEYS, AGENCY_RAW, MOU_LINKS, SALARY_LINKS, DEFAULT_ON_NAMES, DEFAULT_OFF_NAMES, CUSTOM_SPEC, customToRow, RANK_BASE_HRLY, buildRankComparison, pct55, COSUMNES_OPEB_NOTE, RAISE_CALC, VERIFIED_LOCKED, OPEN_ITEMS, ROSEVILLE_VERIFIED, ROSE_RANK_RATIO, RANK_INCENTIVES, RANK_OPEN_ITEMS, CLASSIC_PERS, CLASSIC_PERS_SRC, CLASSIC_PERS_NO_CITYPERS, RANK_LONGEVITY, RANK_LONGEVITY_UNSOURCED, PENSIONABLE_KEYS, PENSIONABLE_OTHER_NOTE, ROSEVILLE_SERVICE_PAY, verifiedDataset, verifiedDiff, verifiedImpact, FLSA_LEAVE, TIMEBANK_BRIEF, RETIREE_MEDICAL, retirementValue, pensionTierFor, RETIRE_SOURCES, PEPRA_CAP, UBL_TREATMENT } from "./agencyData.js";
+import { MyPaycheck, PayAudit } from "./PaycheckTool.jsx";
 
 // ── BRAND LOGO ── IAFF Local 1592 crest (transparent PNG, embedded as a data URI).
 // Used as the fixed page-background watermark and the nav mark.
@@ -83,7 +84,30 @@ const TC_DEFCOMP_PCT = RV.deferredPct; // MOU Ch.4 Art.V B: 3% of base after 5 y
 const TC_DENTAL_MO = RV.dvMonthly;     // MOU Ch.4 Art.I C(3): $180/mo dental + vision
 const TC_MEDICARE_PCT = RV.medicarePct;// 1.45% Medicare, no Social Security
 // NOT in agencyData.js - these are employer-side / external inputs, kept here deliberately:
-const TC_PERS_PCT = 0.5733;           // CalPERS EMPLOYER rate FY2026-27, Roseville Safety (Cheiron/CalPERS)
+// CalPERS bills an employer two different ways, and blending them hides a real distinction.
+// Confirmed against a CalPERS public agency safety valuation:
+//   - "Employer Normal Cost Rate" is a true percentage of payroll, "expressed as a
+//     percentage of payroll and paid as payroll is reported."
+//   - "Unfunded Accrued Liability (UAL) Contribution Amount" is a FIXED DOLLAR amount,
+//     "billed monthly or prepaid annually in dollars." It does not move with headcount.
+// So the AVERAGE cost of a firefighter fairly carries a share of the UAL, but the MARGINAL
+// cost of hiring one more does NOT - that debt is owed either way. The Cost of Employee tab
+// therefore shows the two as separate lines, and the OT Savings tab uses normal cost only.
+// BOTH Roseville-specific figures below still need the CalPERS Annual Valuation Report for
+// the Roseville Safety Plan to confirm. They are flagged unverified in the UI until then.
+const TC_PERS_NORMAL_PCT = 0.2281;   // employer normal cost — UNVERIFIED, needs the valuation
+const TC_PERS_UAL_PCT    = 0.3452;   // $13,243,430 UAL / ~$38.4M payroll — UNVERIFIED, needs the valuation
+const TC_PERS_PCT = TC_PERS_NORMAL_PCT + TC_PERS_UAL_PCT;  // 57.33% blended (average-cost view)
+// AUDIT 11/13/2026: both cost tabs priced the employee on BASE SALARY ONLY. A top-step
+// FF-Paramedic is actually paid base + education 15% + special ops 5% + longevity 2.5%,
+// and every percentage cost (PERS, workers' comp, Medicare) and the FLSA regular rate
+// run on that larger figure. Derived from the same verified record the comparison tabs
+// use, so the cost tabs cannot drift from them.
+const TC_ED_PCT = RV.edPct, TC_SPECIAL_PCT = RV.specialPct, TC_LONGEV_PCT = RV.longevPct;
+const TC_HOLIDAY_HRS = RV.holidayHrs || 0;          // paid in lieu: cash ON TOP of the 2,912-hr salary
+const TC_VACSICK_HRS = RV.vacationHrs + RV.sickHrs; // covered by backfill OT, not extra salary
+const TC_CITY_RHS_MO = RV.cityRHSMonthly, TC_LIFE_MO = RV.lifeMonthly, TC_LTD_MO = RV.ltdMonthly;
+const TC_UNIFORM_YR = RV.uniformAnnual;
 const TC_WC_DEFAULT = "12";           // workers' comp % — ESTIMATE (CA-fire benchmark), Roseville rate not public
 function fmtPct(v) {
   if (v === null || v === undefined) return "—";
@@ -94,8 +118,17 @@ function fmtVal(col, v) {
 }
 
 // Default raises from source data.
-function defaultRaises() {
-  return Object.fromEntries(
+function defaultRaises(custom) {
+  // User-added departments need raise-editor entries too, otherwise their 2026/2027/2028
+  // cells render as "-" and cannot be edited like every other agency's.
+  let cu = custom;
+  if (!Array.isArray(cu)) { try { cu = JSON.parse(localStorage.getItem("rff_custom_agencies") || "[]"); } catch (e) { cu = []; } }
+  const seeded = Object.fromEntries((cu || []).filter(c => c && c.name).map(c => [c.name, {
+    raise2026: String(parseFloat(c.r26d) || 0),
+    raise2027: String(parseFloat(c.r27d) || 0),
+    raise2028: String(parseFloat(c.r28d) || 0),
+  }]));
+  return Object.assign({}, seeded, Object.fromEntries(
     AGENCY_INPUTS.map(a => [a.name, {
       raise2026: a.locked2026
         ? String(a.raise2026Display ?? 0)
@@ -107,7 +140,7 @@ function defaultRaises() {
         ? String(a.raise2028Display ?? Math.round((a.raise2028 ?? 0) * 10000) / 100)
         : String(Math.round((a.raise2028 ?? 0) * 10000) / 100),
     }])
-  );
+  ), seeded);
 }
 
 const RSV_OPERATIONAL_DEFAULT = "5"; // Roseville operational incentive default: 5% of FF+Medic
@@ -160,6 +193,13 @@ const tdBase = {
 
 const RAISE_KEYS = new Set(["raise2026", "raise2027", "raise2028"]);
 const COMPARABLE_NAMES = AGENCY_INPUTS.filter(a => !a.highlight).map(a => a.name);
+// West Sacramento, Lodi and Davis are on the MOU Appendix B comparable list and are now
+// built into the tool, but they start UNCHECKED: each still has at least one field that
+// could not be sourced (every one of the three is missing its CalPERS PEPRA member rate),
+// and carrying those as zero would overstate their net pay and push the 55th percentile
+// UP in Roseville's favour. DEFAULT_SET is what a fresh browser and the Reset button use.
+const DEFAULT_SET = DEFAULT_ON_NAMES;
+const OFF_BY_DEFAULT = new Set(DEFAULT_OFF_NAMES);
 
 // Circled "i" note marker — appears only on cells/headers that have a note.
 function NoteIcon({ onOpen, label, text, extra, color }) {
@@ -206,16 +246,29 @@ const METHODOLOGIES = [
   { id: "timebank",  label: "Time Bank", active: true, private: true },
   { id: "flsaleave", label: "FLSA Leave", active: true, private: true },
   { id: "retmed",    label: "Retiree Medical", active: true, private: true },
+  { id: "recruit",   label: "Recruitment", active: true },
+  { id: "paycheck",  label: "My Paycheck", active: true },
   { id: "strategies",label: "Strategies", active: true, private: true },
+  { id: "payaudit",  label: "Pay Audit", active: true, private: true },
 ];
 // Tabs that render their own content. A tab added to METHODOLOGIES but not listed
 // here falls through to the "reserved and not populated yet" placeholder, which is
 // exactly the bug the old hand-maintained !== chain kept producing.
 const BUILT_TABS = ["roseville","true55","strategies","total4yr","truecost","otvalue",
-  "engineer","captain","bc","timebank","flsaleave","retmed"];
+  "engineer","captain","bc","timebank","flsaleave","retmed","recruit","paycheck","payaudit"];
 const EMPTY_VERIFY = Object.freeze({}); // Verification tab retired - see note at verifyData
 const ADMIN_PIN = "1592"; // change to any code; private tabs + all editing unlock with this PIN
-const PERS_KEYS = ["tc_ffMedicMonthly", "tc_ed", "tc_special", "tc_longevity", "tc_holiday"]; // PERSable components
+// How long one PIN entry keeps the tool unlocked. The unlock survives a reload and
+// then expires on its own, so a laptop left open at a meeting re-locks without anyone
+// remembering to click the lock. Change this one number to change the timeout.
+const ADMIN_TTL_MS = 20 * 60 * 1000; // 20 minutes
+const ADMIN_KEY = "rff_admin_until"; // stores the expiry timestamp, not a flag
+function adminExpiry() {
+  try {
+    const v = parseInt(window.localStorage.getItem(ADMIN_KEY) || "0", 10);
+    return (v && v > Date.now()) ? v : 0; // expired or absent reads as locked
+  } catch (e) { return 0; }
+}
 
 // Binary search: finds the 2028 raise % that brings Roseville's monthly gross
 // to exactly the 55th percentile gross, accounting for cascading effects.
@@ -469,7 +522,15 @@ export default function ComparisonTool() {
   const [filterGroup, setFilterGroup] = useState("All");
   const [raises, setRaises] = useState(defaultRaises);
   const [rsvOperationalPct, setRsvOperationalPct] = useState(RSV_OPERATIONAL_DEFAULT);
-  const [bulkRaises, setBulkRaises] = useState({ raise2026: "", raise2027: "", raise2028: "" });
+  // Cosumnes' 4.5% OPEB trust contribution (Side Letter 2018-04 Sec. E, 3%, plus 1.5%
+  // eff. 7/1/2021). EXCLUDED by default, which is how the Total Compensation Study has
+  // been run to date - the City has not picked it up. That default is what the public
+  // page shows: City 55% = 2.66%.
+  // Switched ON (PIN only) it models the downside: Cosumnes drops $475.87, which puts
+  // them BELOW Sac Metro and into the 4th/5th percentile bracket, dragging the target
+  // down and taking Roseville's City-method raise from 2.66% to 0.43%. That is the real
+  // exposure if the City ever reads MOU Appendix C Section II.
+  const [cosOpeb, setCosOpeb] = useState(false);
   // City LMA credits operational/special-ops pay to Roseville ONLY and gives every
   // comparison agency zero (computeCity never reads their `special` field). That cannot
   // be expressed by a column checkbox, so it used to be applied by silently rewriting
@@ -482,14 +543,13 @@ export default function ComparisonTool() {
   const [customPresets, setCustomPresets] = useState(() => { try { return JSON.parse(localStorage.getItem("rff_presets") || "[]"); } catch (e) { return []; } });
   const [editMode, setEditMode] = useState(false);
   const [cellEdits, setCellEdits] = useState(() => { try { return JSON.parse(localStorage.getItem("rff_celledits") || "{}"); } catch (e) { return {}; } });
-  const [agenciesOn, setAgenciesOn] = useState(() => { try { const s = JSON.parse(localStorage.getItem("rff_agencies_on") || "null"); return new Set(Array.isArray(s) ? s.filter(n => COMPARABLE_NAMES.includes(n)) : COMPARABLE_NAMES); } catch (e) { return new Set(COMPARABLE_NAMES); } });
+  const [agenciesOn, setAgenciesOn] = useState(() => { try { const s = JSON.parse(localStorage.getItem("rff_agencies_on") || "null"); let allowed = COMPARABLE_NAMES; try { const cu = JSON.parse(localStorage.getItem("rff_custom_agencies") || "[]"); if (Array.isArray(cu)) allowed = COMPARABLE_NAMES.concat(cu.map(c => c && c.name).filter(Boolean)); } catch (e2) {} return new Set(Array.isArray(s) ? s.filter(n => allowed.indexOf(n) !== -1) : DEFAULT_SET); } catch (e) { return new Set(DEFAULT_SET); } });
   useEffect(() => { try { localStorage.setItem("rff_agencies_on", JSON.stringify([...agenciesOn])); } catch (e) {} }, [agenciesOn]);
   const agenciesOnArr = useMemo(() => [...agenciesOn], [agenciesOn]);
   // Roseville's service pay is gated on a hire date of 1/1/2017, NOT on PEPRA.
   // Before: Art. VIII Longevity, pensionable, reaching 7.5% at 20 years.
   // On/after: Art. IX Service Term Bonus, excluded from special comp by Art. XI,
   // capped at 5.0%. This is global state so every tab answers the same question.
-  const [hiredPost2017, setHiredPost2017] = useState(false);
   // VERIFICATION TAB RETIRED 11/10/2026. Every verified figure was folded into the sourced
   // DATA array in agencyData.js, which is now the single source of truth. Measured before
   // retiring it: the corrected tracker agreed with DATA on 170 of 171 fields, so City 55%
@@ -503,30 +563,82 @@ export default function ComparisonTool() {
   // ONE dataset for every tab, so a Verification correction reaches the City 55%, True 55%
   // and rank tabs alike instead of only the rank tabs. Where a Verification cell is empty
   // the sourced figure is used, so an unfilled tracker changes nothing.
-  const sharedDataset = useMemo(() => verifiedDataset(verifyData, { post2017: hiredPost2017 }), [verifyData, hiredPost2017]);
+  // ---- User-added departments ------------------------------------------------
+  // Stored in this browser. They are appended to sharedDataset, which is what
+  // buildAgencies / buildTrueComp consume, so a added department is run through
+  // exactly the same elements, the same 55th-percentile maths and the same
+  // include/exclude checkbox as every built-in agency.
+  const [customAgencies, setCustomAgencies] = useState(() => { try { const c = JSON.parse(localStorage.getItem("rff_custom_agencies") || "[]"); return Array.isArray(c) ? c : []; } catch (e) { return []; } });
+  useEffect(() => { try { localStorage.setItem("rff_custom_agencies", JSON.stringify(customAgencies)); } catch (e) {} }, [customAgencies]);
+  const [customOpen, setCustomOpen] = useState(null);
+  const [customErr, setCustomErr] = useState("");
+  function openCustom(idx) { setCustomErr(""); setCustomOpen({ idx, v: idx == null ? {} : { ...customAgencies[idx] } }); }
+  function saveCustom() {
+    const v = (customOpen && customOpen.v) || {};
+    if (!v.name || !v.shortName) { setCustomErr("Agency name and short label are both required."); return; }
+    if (!parseFloat(v.base)) { setCustomErr("Top-step base pay is required and must be a number."); return; }
+    const clash = customAgencies.some((c, i) => i !== customOpen.idx && c && c.name === v.name) || COMPARABLE_NAMES.indexOf(v.name) !== -1 || v.name === "City of Roseville";
+    if (clash) { setCustomErr("An agency with that name is already on the sheet."); return; }
+    setCustomAgencies(prev => { const n = [...prev]; if (customOpen.idx == null) n.push(v); else n[customOpen.idx] = v; return n; });
+    setCustomOpen(null);
+  }
+  function deleteCustom(idx) {
+    const nm = customAgencies[idx] && customAgencies[idx].name;
+    setCustomAgencies(prev => prev.filter((_, i) => i !== idx));
+    if (nm) setAgenciesOn(prev => { const n = new Set(prev); n.delete(nm); return n; });
+    setCustomOpen(null);
+  }
+  const customInputs = useMemo(() => Object.fromEntries((customAgencies || []).filter(c => c && c.name).map(c => [c.name, {
+    name: c.name, shortName: c.shortName, highlight: false, defaultOff: true,
+    raise2026: 0, raise2026Display: parseFloat(c.r26d) || 0, locked2026: true,
+    raise2027: (parseFloat(c.r27d) || 0) / 100, raise2027Display: parseFloat(c.r27d) || 0, locked2027: false, raise2027Flag: null,
+    raise2028: (parseFloat(c.r28d) || 0) / 100, raise2028Display: parseFloat(c.r28d) || 0, locked2028: false,
+  }])), [customAgencies]);
+  const inputsFor = name => AGENCY_INPUTS.find(a => a.name === name) || customInputs[name] || null;
+  useEffect(() => {
+    setRaises(prev => {
+      let changed = false; const next = { ...prev };
+      customAgencies.forEach(c => {
+        if (!c || !c.name) return;
+        const want = { raise2026: String(parseFloat(c.r26d) || 0), raise2027: String(parseFloat(c.r27d) || 0), raise2028: String(parseFloat(c.r28d) || 0) };
+        if (!next[c.name]) { next[c.name] = want; changed = true; }
+      });
+      return changed ? next : prev;
+    });
+  }, [customAgencies]);
+  const sharedDataset = useMemo(() => verifiedDataset(verifyData, { post2017: true, custom: customAgencies }), [verifyData, customAgencies]);
+  // Every non-Roseville row currently on the sheet, built-ins plus user-added.
+  const comparableNames = useMemo(() => sharedDataset.filter(a => !a.highlight).map(a => a.name), [sharedDataset]);
   const dataDiff = useMemo(() => verifiedDiff(verifyData), [verifyData]);
   // What those corrections are worth, so a moved headline is always attributable.
   const dataImpact = useMemo(() => verifiedImpact(verifyData, agenciesOnArr), [verifyData, agenciesOnArr]);
   function toggleAgency(name) { setAgenciesOn(prev => { const n = new Set(prev); n.has(name) ? n.delete(name) : n.add(name); return n; }); }
-  function resetAgencies() { setAgenciesOn(new Set(COMPARABLE_NAMES)); }
-  const allAgenciesOn = COMPARABLE_NAMES.every(n => agenciesOn.has(n));
+  function resetAgencies() { setAgenciesOn(new Set(DEFAULT_SET)); }
+  // True when the selection matches the default set, i.e. nothing to reset.
+  const allAgenciesOn = agenciesOn.size === DEFAULT_SET.length && DEFAULT_SET.every(n => agenciesOn.has(n));
   const [note, setNote] = useState(null);
   // ADMIN LOCK IS SESSION-ONLY. Deliberately NOT read from localStorage: the PIN must be
   // entered again on every page load, so the private tabs are never already open on a
   // laptop at a public meeting or on a projector. Previously this persisted, which meant
   // one unlock left that browser unlocked permanently. Same philosophy as the Classic /
   // years / pensionable toggles below. Only City 55% and True 55% are public.
-  const [admin, setAdmin] = useState(false);
-  const [persMode, setPersMode] = useState(false);
+  const [admin, setAdmin] = useState(() => adminExpiry() > 0);
   // Classic PERS mode: Engineer and Captain tabs only. Deliberately NOT persisted to
   // localStorage and NOT carried in the URL - it resets to OFF on every load so these
   // tabs always open on the contractual PEPRA basis. A sticky toggle that silently
   // changed every number between sessions is the kind of trap worth not building.
-  const [classicPers, setClassicPers] = useState(false);
+  // CalPERS membership year: when this person FIRST entered CalPERS anywhere. This -
+  // not the Roseville hire date - decides Classic vs PEPRA, so a 2020 lateral with
+  // prior CalPERS service is correctly Classic. Defaults to match the hire year.
+  const [memberYear, setMemberYear] = useState(2026);
   // Years of service for the longevity tier: 10 (contractual), 20 or 25. Independent of
   // the Classic PERS toggle - both can be on at once. Like Classic, this is session-only
   // and resets to 10 on load, because Year 10 is what MOU Ch.2 Art.I A(3) actually specifies.
   const [rankYears, setRankYears] = useState(10);
+  // CalPERS SERVICE CREDIT for the pension. Fully independent of the longevity tier:
+  // a lateral can have 26 years of service credit and 6 years at this agency, so the
+  // longevity buttons deliberately do NOT touch this box. Set each one yourself.
+  const [svcYears, setSvcYears] = useState(10);
   // Pensionable-income view. Session-only like the others: the contractual comparison is
   // total compensation, so this resets to OFF on every load.
   const [pensMode, setPensMode] = useState(false);
@@ -539,11 +651,32 @@ export default function ComparisonTool() {
   // Clear the retired persisted-unlock key once, so a browser that was left unlocked
   // under the old behaviour does not keep a stale "rff_admin=1" sitting in storage.
   useEffect(() => { try { localStorage.removeItem("rff_admin"); } catch (e) {} }, []);
+  // Re-lock when the unlock expires. The timeout handles a page left sitting open;
+  // the interval is the backstop for a laptop that was asleep when the timeout was
+  // due, and it also catches a lock performed in another tab.
+  useEffect(() => {
+    if (!admin) return;
+    const exp = adminExpiry();
+    if (!exp) { setAdmin(false); return; }
+    const t = setTimeout(() => setAdmin(false), Math.max(0, exp - Date.now()));
+    const iv = setInterval(() => { if (adminExpiry() === 0) setAdmin(false); }, 15000);
+    return () => { clearTimeout(t); clearInterval(iv); };
+  }, [admin]);
   useEffect(() => { if (!admin && METHODOLOGIES.find(m => m.id === activeMethodology)?.private) setActiveMethodology("true55"); }, [admin, activeMethodology]);
   function toggleAdmin() {
-    if (admin) { setAdmin(false); return; }
-    const p = (typeof window !== "undefined") ? window.prompt("Enter admin PIN to unlock editing & private tabs:") : null;
-    if (p === ADMIN_PIN) setAdmin(true);
+    if (admin) { // manual lock clears the unlock immediately, before its 20 minutes are up
+      try { localStorage.removeItem(ADMIN_KEY); } catch (e) {}
+      setAdmin(false);
+      return;
+    }
+    const mins = Math.round(ADMIN_TTL_MS / 60000);
+    const p = (typeof window !== "undefined")
+      ? window.prompt("Enter admin PIN to unlock editing & private tabs.\nStays unlocked for " + mins + " minutes.")
+      : null;
+    if (p === ADMIN_PIN) {
+      try { localStorage.setItem(ADMIN_KEY, String(Date.now() + ADMIN_TTL_MS)); } catch (e) {}
+      setAdmin(true);
+    }
     else if (p != null && p !== "") window.alert("Incorrect PIN.");
   }
   const [noteDraft, setNoteDraft] = useState("");
@@ -579,7 +712,10 @@ export default function ComparisonTool() {
     // Re-run when a rank toggle changes too. Toggling inserts new .fade blocks, and an
     // element the observer never saw keeps opacity:0 while still occupying its full
     // height - which reads as a large blank gap under the buttons.
-  }, [activeMethodology, classicPers, rankYears, pensMode, retMode]);
+  // Every toggle that changes what this tab renders must be listed, or a block the
+  // observer never saw stays at opacity:0 while still taking its full height - which
+  // reads as a large blank gap. pensMode was dropped from here by accident; restored.
+  }, [activeMethodology, memberYear, hireYear, rankYears, svcYears, pensMode, retMode]);
 
   // Roseville longevity is editable on both tabs; a set value overrides the City-method default too.
   const rsvLongevityOverride = (trueEdits["City of Roseville"]?.longevity !== undefined && trueEdits["City of Roseville"]?.longevity !== "")
@@ -592,8 +728,9 @@ export default function ComparisonTool() {
       operationalPct: (parseFloat(rsvOperationalPct) || 0) / 100,
       longevityPct: rsvLongevityOverride,
     };
+    if (!cosOpeb) overrides["Cosumnes CSD"] = { ...overrides["Cosumnes CSD"], eeRHSOverride: 0 };
     return buildAgencies(overrides, agenciesOnArr, sharedDataset);
-  }, [raises, rsvOperationalPct, agenciesOnArr, rsvLongevityOverride, sharedDataset]);
+  }, [raises, rsvOperationalPct, agenciesOnArr, rsvLongevityOverride, sharedDataset, cosOpeb]);
 
   // Roseville's LIVE base, after whatever is typed into the City 55% tab's raise editor
   // (2028 LMA lever included). The Cost of Employee and OT Savings tabs read TC_BASE, so
@@ -609,8 +746,9 @@ export default function ComparisonTool() {
       operationalPct: (parseFloat(rsvOperationalPct) || 0) / 100,
       longevityPct: rsvLongevityOverride,
     };
+    if (!cosOpeb) overrides["Cosumnes CSD"] = { ...overrides["Cosumnes CSD"], eeRHSOverride: 0 };
     return buildAgencies(overrides, agenciesOnArr, sharedDataset);
-  }, [raises, rsvOperationalPct, agenciesOnArr, rsvLongevityOverride, sharedDataset]);
+  }, [raises, rsvOperationalPct, agenciesOnArr, rsvLongevityOverride, sharedDataset, cosOpeb]);
 
   const rsvAgency         = allAgencies.find(a => a.highlight);
   const percentileRow     = allAgencies.find(a => a.isPercentile);
@@ -662,26 +800,12 @@ export default function ComparisonTool() {
   }
 
   function resetRaises() {
-    setRaises(defaultRaises());
+    setRaises(defaultRaises(customAgencies));
     setRsvOperationalPct(RSV_OPERATIONAL_DEFAULT);
   }
 
-  function applyBulkRaises() {
-    setRaises(prev => {
-      const next = { ...prev };
-      AGENCY_INPUTS.forEach(a => {
-        const update = { ...next[a.name] };
-        if (bulkRaises.raise2026 !== "" && !a.locked2026) update.raise2026 = bulkRaises.raise2026;
-        if (bulkRaises.raise2027 !== "" && !a.locked2027) update.raise2027 = bulkRaises.raise2027;
-        if (bulkRaises.raise2028 !== "") update.raise2028 = bulkRaises.raise2028;
-        next[a.name] = update;
-      });
-      return next;
-    });
-  }
-
   const hasCustomRaises = useMemo(() => {
-    const defaults = defaultRaises();
+    const defaults = defaultRaises(customAgencies);
     const raiseChanged = AGENCY_INPUTS.some(a => {
       const d = defaults[a.name];
       const c = raises[a.name];
@@ -744,28 +868,47 @@ export default function ComparisonTool() {
     }
     // Roseville's Special Ops is the SAME control as the City page's Operational Incentive.
     // City LMA: zero every comparison agency's Special Ops (Roseville keeps its own).
-    if (cityOpsMode) COMPARABLE_NAMES.forEach(nm => { out[nm] = { ...(out[nm] || {}), specialPct: 0 }; });
+    if (cityOpsMode) comparableNames.forEach(nm => { out[nm] = { ...(out[nm] || {}), specialPct: 0 }; });
     out["City of Roseville"] = { ...(out["City of Roseville"] || {}), specialPct: (parseFloat(rsvOperationalPct) || 0) / 100 };
     // Roseville service pay is non-pensionable ONLY for members hired on or after
     // 1/1/2017 (Art. IX Service Term Bonus, excluded from special comp by Art. XI).
     // A pre-2017 hire draws Art. VIII Longevity, which IS pensionable - zeroing it for
     // everyone was wrong.
-    if (persMode && hiredPost2017) out["City of Roseville"].longevityPct = 0;
     return out;
-  }, [trueEdits, rsvOperationalPct, persMode, cityOpsMode, hiredPost2017]);
+  }, [trueEdits, rsvOperationalPct, cityOpsMode]);
   const enabledArr = useMemo(() => COMP_KEYS.filter(k => enabledCols.has(k)), [enabledCols]);
-  const effEnabledArr = persMode ? PERS_KEYS : enabledArr;
-  const effEnabledSet = persMode ? new Set(PERS_KEYS) : enabledCols;
-  const trueRows = useMemo(() => buildTrueComp(raises, trueEditsDecimal, effEnabledArr, cellEdits, agenciesOnArr, sharedDataset), [raises, trueEditsDecimal, effEnabledArr, cellEdits, agenciesOnArr, sharedDataset]);
+  const effEnabledArr = enabledArr;
+  const effEnabledSet = enabledCols;
+  // Same Cosumnes OPEB rule as the City build above - the True tab must not disagree.
+  const raisesWithCos = useMemo(() => (cosOpeb ? raises
+    : { ...raises, "Cosumnes CSD": { ...raises["Cosumnes CSD"], eeRHSOverride: 0 } }), [raises, cosOpeb]);
+  const trueRows = useMemo(() => buildTrueComp(raisesWithCos, trueEditsDecimal, effEnabledArr, cellEdits, agenciesOnArr, sharedDataset), [raisesWithCos, trueEditsDecimal, effEnabledArr, cellEdits, agenciesOnArr, sharedDataset]);
   const rsvLongevityDefault = String(trueRows.find(r => r.highlight)?._longevityPctDefault ?? 2.5);
   const trueRsv  = trueRows.find(r => r.highlight);
   const truePct  = trueRows.find(r => r.isPercentile);
   const trueGap  = (trueRsv && truePct) ? trueRsv.tc_monthlyGross - truePct.tc_monthlyGross : null;
   const hasTrueEdits = Object.keys(trueEditsDecimal).length > 0;
-  const trueRaiseNeeded = useMemo(() => solveTrueRaise(raises, trueEditsDecimal, effEnabledArr, cellEdits, agenciesOnArr, sharedDataset), [raises, trueEditsDecimal, effEnabledArr, cellEdits, agenciesOnArr, sharedDataset]);
+  const trueRaiseNeeded = useMemo(() => solveTrueRaise(raisesWithCos, trueEditsDecimal, effEnabledArr, cellEdits, agenciesOnArr, sharedDataset), [raisesWithCos, trueEditsDecimal, effEnabledArr, cellEdits, agenciesOnArr, sharedDataset]);
+  // One control, rendered on both 55% tabs - the toggle changes the math on both, so it
+  // must be reachable from either.
+  // PIN-gated: the public page must not let a visitor flip the headline figure between
+  // 2.66% and 0.43%. Unlocked with 1592, same as every other private control.
+  const cosOpebChip = !admin ? null : (
+    <div style={{ marginTop:"8px", paddingTop:"8px", borderTop:`1px solid ${C.border}` }}>
+      <button onClick={() => setCosOpeb(v => !v)} className="chip" title={COSUMNES_OPEB_NOTE}
+        style={{ background: cosOpeb ? C.danger : C.card, color: cosOpeb ? "#fff" : C.textMuted,
+                 border:`1.5px solid ${cosOpeb ? C.danger : C.border}`, fontWeight:800, padding:"5px 11px", cursor:"pointer", fontSize:"11px" }}>
+        {cosOpeb ? "\u25C9 Cosumnes\u2019 4.5% OPEB \u2014 counted" : "\u25CB Cosumnes\u2019 4.5% OPEB \u2014 excluded"}
+      </button>
+      <span style={{ fontSize:"11px", color:C.textDim, marginLeft:"10px" }}>
+        Cosumnes employees pay 4.5% of base ($475.87/mo) into an irrevocable District OPEB trust &mdash; real money out of pocket, counted here like every other
+        {" "}employee contribution. <strong>Roseville&rsquo;s own 5% ($550.24/mo) is the largest of the nine.</strong> It can be argued out on the grounds that an irrevocable
+        {" "}District trust is not a &ldquo;Retiree Health Savings Account&rdquo; under MOU Ch.2 Art.I A(3) &mdash; turn it off to see that reading &mdash; but that is a one-sided
+        {" "}technicality, and it changes the City methodology not at all (2.66% either way).
+      </span>
+    </div>
+  );
   const raiseLabel = (v) => v == null ? "\u2014" : Math.abs(v) < 0.005 ? "At 55th \u2713" : v > 0 ? `+${v.toFixed(2)}%` : `${Math.abs(v).toFixed(2)}% above \u2713`;
-  const persTopPct = trueRaiseNeeded?.pct;
-  const persTopColor = persTopPct == null ? C.textDim : persTopPct > 0.005 ? C.danger : C.green;
   const CITY_PRESET_KEYS = COMP_KEYS.filter(k => !["tc_holiday","tc_vacation","tc_sick","tc_uniforms","tc_other"].includes(k));
   const PRESETS = [{ name: "True Total Comp", cols: [...COMP_KEYS] }, { name: "City LMA Method", cols: CITY_PRESET_KEYS }, ...customPresets];
   useEffect(() => { try { localStorage.setItem("rff_presets", JSON.stringify(customPresets)); } catch (e) {} }, [customPresets]);
@@ -803,10 +946,16 @@ export default function ComparisonTool() {
   useEffect(() => { try { localStorage.setItem("rff_rankfill", JSON.stringify(rankFill)); } catch (e) {} }, [rankFill]);
   const setRankCell = (rank, agency, field, val) => setRankFill(p => ({ ...p, [rank]: { ...(p[rank]||{}), [agency]: { ...((p[rank]||{})[agency]||{}), [field]: val } } }));
   function trueRaiseCell(name, key) {
-    const src = AGENCY_INPUTS.find(a => a.name === name);
+    const src = inputsFor(name);
     if (!src) return "\u2014";
     const year = key.slice(5);
-    if (src[`locked${year}`]) return `${(src[`raise${year}Display`] ?? 0).toFixed(1)}% \ud83d\udd12`;
+    // A locked raise is settled contract language, not a scenario. Green marks it as
+    // such on both 55% tabs; everything still editable keeps the normal cell colour.
+    if (src[`locked${year}`]) return (
+      <span style={{ color: C.green, fontWeight: 700 }}>
+        {`${(src[`raise${year}Display`] ?? 0).toFixed(1)}% \ud83d\udd12`}
+      </span>
+    );
     const v = raises[name]?.[key];
     const num = (v !== undefined && v !== "") ? (parseFloat(v) || 0) : 0;
     return `${num.toFixed(1)}%`;
@@ -848,16 +997,7 @@ export default function ComparisonTool() {
               </select>
             </div>
             <div className="live"><span className="dot" /> LIVE · 2028 LMA</div>
-            <div title="Roseville's service pay is gated on a 1/1/2017 hire date, not on PEPRA. Before: Art. VIII Longevity, pensionable, 7.5% at 20 years. On/after: Art. IX Service Term Bonus, excluded from CalPERS special compensation by Art. XI, capped at 5.0%." style={{ display:"inline-flex", alignItems:"center", gap:"4px", marginLeft:"8px", padding:"2px 4px", border:`1px solid ${C.border}`, borderRadius:"7px" }}>
-              <span style={{ fontSize:"9.5px", color:C.textDim, fontWeight:700, textTransform:"uppercase", letterSpacing:"0.3px", paddingLeft:"3px" }}>Hired</span>
-              {[["pre","before 2017",false],["post","2017 or later",true]].map(([k,lbl,val]) => (
-                <button key={k} onClick={() => setHiredPost2017(val)}
-                  style={{ background: hiredPost2017===val ? C.accent : "transparent", color: hiredPost2017===val ? "#fff" : C.textMuted,
-                           border:"none", borderRadius:"5px", cursor:"pointer", fontSize:"10.5px", fontWeight:700, padding:"3px 7px", whiteSpace:"nowrap" }}>{lbl}</button>
-              ))}
-            </div>
-            <button onClick={() => setPersMode(p => !p)} title="Show only PERSable compensation (base+medic, ed, special ops, longevity, holiday)" style={{ background: persMode ? C.accent : "transparent", color: persMode ? "#fff" : C.textMuted, border: `1px solid ${persMode ? C.accent : C.border}`, borderRadius: "6px", cursor: "pointer", fontSize: "11px", fontWeight: 700, padding: "4px 9px", marginLeft: "6px", letterSpacing: "0.3px", whiteSpace: "nowrap" }}>{persMode ? "\u2713 PERSable" : "PERSable"}</button>
-            <button onClick={toggleAdmin} title={admin ? "Admin unlocked — click to lock" : "Unlock admin tools (PIN)"} style={{ background: "none", border: "none", cursor: "pointer", fontSize: "14px", lineHeight: 1, color: admin ? C.accent : C.textDim, padding: "2px 4px", marginLeft: "4px" }}>{admin ? "\ud83d\udd13" : "\ud83d\udd12"}</button>
+            <button onClick={toggleAdmin} title={admin ? "Admin unlocked \u2014 re-locks 20 min after the PIN was entered. Click to lock now." : "Unlock admin tools (PIN) \u2014 stays unlocked 20 minutes"} style={{ background: "none", border: "none", cursor: "pointer", fontSize: "14px", lineHeight: 1, color: admin ? C.accent : C.textDim, padding: "2px 4px", marginLeft: "4px" }}>{admin ? "\ud83d\udd13" : "\ud83d\udd12"}</button>
           </div>
         </nav>
 
@@ -866,8 +1006,8 @@ export default function ComparisonTool() {
         <header className="hero">
           <div className="hero-bg" />
           <div className="hero-badge">
-            <div className="hb-l">{persMode ? "PERSable Raise to Hit 55th %ile" : "Raise Still Needed to Hit 55th %ile"}</div>
-            <div className="hb-v" style={{ color: persMode ? persTopColor : badgeColor }}>{persMode ? raiseLabel(persTopPct) : badgeVal}</div>
+            <div className="hb-l">Raise Still Needed to Hit 55th %ile</div>
+            <div className="hb-v" style={{ color: badgeColor }}>{badgeVal}</div>
           </div>
         </header>
         )}
@@ -901,15 +1041,6 @@ export default function ComparisonTool() {
                     </div>
                   )}
                   <div className="fade" style={{ display: "grid", gap: "12px", maxWidth: "480px" }}>
-                    {persMode ? (
-                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "18px", background: `linear-gradient(180deg, rgba(154,118,54,0.10), ${C.bg})`, border: `1px solid ${C.gold}`, borderRadius: "12px", padding: "18px 20px" }}>
-                        <div>
-                          <div style={{ fontSize: "14px", fontWeight: 700, color: C.gold }}>PERSable Comp</div>
-                          <div style={{ fontSize: "12px", color: C.textDim, marginTop: "3px" }}>base+medic, ed, special ops, longevity, holiday</div>
-                        </div>
-                        <div style={{ fontFamily: "'Inter',system-ui,sans-serif", fontWeight: "700", fontSize: "36px", whiteSpace: "nowrap", color: persTopColor }}>{raiseLabel(persTopPct)}</div>
-                      </div>
-                    ) : (<>
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "18px", background: `linear-gradient(180deg, ${C.card}, ${C.bg})`, border: `1px solid ${C.border}`, borderRadius: "12px", padding: "16px 20px" }}>
                         <div>
                           <div style={{ fontSize: "14px", fontWeight: 700, color: C.text }}>City's LMA Method</div>
@@ -924,7 +1055,6 @@ export default function ComparisonTool() {
                         </div>
                         <div style={{ fontFamily: "'Inter',system-ui,sans-serif", fontWeight: "700", fontSize: "36px", whiteSpace: "nowrap", color: trueRaiseNeeded?.pct == null ? C.textDim : trueRaiseNeeded.pct > 0.005 ? C.danger : C.green }}>{raiseLabel(trueRaiseNeeded?.pct)}</div>
                       </div>
-                    </>)}
                   </div>
                 </div>
               </section>
@@ -935,10 +1065,11 @@ export default function ComparisonTool() {
                     <div className="sec-tag">True Total Compensation</div>
                     <div className="sec-title">The Real 55th Percentile</div>
                     <div className="sec-sub">Total compensation including the value of <strong style={{ color: C.text }}>holiday pay, vacation, and sick leave</strong> — what the City-method comparison leaves out. Base rates and raises are pulled live from the Roseville tab (shown locked here). Edit any agency's <span style={{ color: C.accent }}>Special Operations</span> or <span style={{ color: C.accent }}>Longevity</span> to model what to fight for.</div>
+                  {cosOpebChip}
                   </div>
                   <div className="grid4">
                     <div className="stat gold fade"><div className="l">Roseville True Monthly Gross</div><div className="v">{fmtDollar(trueRsv?.tc_monthlyGross)}</div><div className="sub">incl. holiday &middot; vacation &middot; sick</div></div>
-                    <div className="stat purple fade"><div className="l">55th Percentile (True Comp)</div><div className="v">{fmtDollar(truePct?.tc_monthlyGross)}</div><div className="sub">8 comparison agencies</div></div>
+                    <div className="stat purple fade"><div className="l">55th Percentile (True Comp)</div><div className="v">{fmtDollar(truePct?.tc_monthlyGross)}</div><div className="sub">{agenciesOn.size} comparison agencies</div></div>
                     <div className={`stat ${trueGap != null && trueGap >= 0 ? "green" : "red"} fade`}><div className="l">Roseville Gap to 55th</div><div className="v">{trueGap == null ? "—" : (trueGap >= 0 ? "+" : "−") + fmtDollar0(Math.abs(trueGap)) + "/mo"}</div><div className="sub">{trueGap == null ? "" : trueGap >= 0 ? "at / above target" : "below the 55th percentile"}</div></div>
                     <div className="stat blue fade"><div className="l">Roseville True Top-Step Hrly</div><div className="v">{fmtDollar(trueRsv?.tc_topStepHrly)}</div><div className="sub">from front-page raise scenario</div></div>
                   </div>
@@ -1027,7 +1158,7 @@ export default function ComparisonTool() {
                             return (
                               <tr key={row.name} style={{ background: rowBg, opacity: (!row.highlight && !isPerc && !agenciesOn.has(row.name)) ? 0.42 : 1 }}>
                                 <td style={{ ...tdBase, position: "sticky", left: 0, zIndex: 1, background: row.highlight ? "rgba(154,118,54,0.12)" : isPerc ? "rgba(85,103,140,0.12)" : rowBg, borderRight: `2px solid ${C.border}`, fontWeight: row.highlight || isPerc ? "700" : "400", color: row.highlight ? C.gold : isPerc ? C.percentile : C.text, fontSize: "12px" }}>
-                                  {admin && !row.highlight && !isPerc && <input type="checkbox" checked={agenciesOn.has(row.name)} onChange={() => toggleAgency(row.name)} title={agenciesOn.has(row.name) ? "Included — uncheck to drop from the 55th percentile" : "Excluded — check to include"} style={{ marginRight: "7px", cursor: "pointer", verticalAlign: "middle", accentColor: C.accent }} />}{row.highlight ? "⭐ " : isPerc ? "◆ " : ""}{nameLink(row.name)}
+                                  {admin && !row.highlight && !isPerc && <input type="checkbox" checked={agenciesOn.has(row.name)} onChange={() => toggleAgency(row.name)} title={agenciesOn.has(row.name) ? "Included — uncheck to drop from the 55th percentile" : (OFF_BY_DEFAULT.has(row.name) ? "Off by default — on the MOU Appendix B list but has unsourced fields (see the row notes). Check to include anyway." : "Excluded — check to include")} style={{ marginRight: "7px", cursor: "pointer", verticalAlign: "middle", accentColor: C.accent }} />}{row.highlight ? "⭐ " : isPerc ? "◆ " : ""}{nameLink(row.name)}
                                   {!isPerc && AGENCY_NOTES[row.name]?.agency && <NoteIcon onOpen={openNote} label={`${row.name} \u2014 Notes`} text={AGENCY_NOTES[row.name].agency} />}
                                   {row.highlight && <div style={{ fontSize: "10px", color: C.textDim, fontWeight: "400" }}>baseline</div>}
                                   {isPerc && <div style={{ fontSize: "10px", color: C.textDim, fontWeight: "400" }}>reference target</div>}
@@ -1085,22 +1216,20 @@ export default function ComparisonTool() {
                       </table>
                     </div>
                     {admin && (<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap", padding: "10px 14px", borderTop: `1px solid ${C.border}`, background: C.surface, fontSize: "12px", color: C.textMuted }}>
-                      <span>{allAgenciesOn ? "All comparison cities included in the 55th percentile." : `${agenciesOn.size} of ${COMPARABLE_NAMES.length} comparison cities included — percentile recalculated.`}</span>
-                      <button onClick={resetAgencies} disabled={allAgenciesOn} className="chip" style={{ cursor: allAgenciesOn ? "default" : "pointer", opacity: allAgenciesOn ? 0.45 : 1, background: allAgenciesOn ? "transparent" : "rgba(73,89,45,0.12)", color: allAgenciesOn ? C.textDim : C.accent, border: `1px solid ${allAgenciesOn ? C.border : C.accent}` }}>↺ Reset all cities on</button>
+                      <span>{allAgenciesOn ? `Default set: ${DEFAULT_SET.length} of ${comparableNames.length} comparison cities in the 55th percentile. ${DEFAULT_OFF_NAMES.length} off pending flagged data (West Sacramento, Lodi, Davis) — check a box to include one.` : `${agenciesOn.size} of ${comparableNames.length} comparison cities included — percentile recalculated.`}</span>
+                      <button onClick={resetAgencies} disabled={allAgenciesOn} className="chip" style={{ cursor: allAgenciesOn ? "default" : "pointer", opacity: allAgenciesOn ? 0.45 : 1, background: allAgenciesOn ? "transparent" : "rgba(73,89,45,0.12)", color: allAgenciesOn ? C.textDim : C.accent, border: `1px solid ${allAgenciesOn ? C.border : C.accent}` }}>↺ Reset cities to default</button><button onClick={() => openCustom(null)} className="chip" style={{ cursor: "pointer", background: "rgba(43,108,176,0.12)", color: C.blue, border: `1px solid ${C.blue}` }}>+ Add department</button>{customAgencies.map((c, i) => (<button key={c.name + i} onClick={() => openCustom(i)} className="chip" title="Edit or remove this department" style={{ cursor: "pointer", background: "transparent", color: C.textMuted, border: `1px dashed ${C.border}` }}>✎ {c.shortName || c.name}</button>))}
                     </div>)}
                   </div>
 
                   <div className="fade" style={{ margin: "14px 0 0", maxWidth: "320px" }}>
                     <div style={{ fontSize: "9px", color: C.textDim, textTransform: "uppercase", letterSpacing: "1px", marginBottom: "4px" }}>Raise still needed to hit 55th %ile</div>
                     <div style={{ display: "flex", gap: "8px" }}>
-                      {!persMode && (
                       <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", background: `linear-gradient(180deg, ${C.card}, ${C.bg})`, border: `1px solid ${C.border}`, borderRadius: "8px", padding: "7px 10px" }}>
                         <div style={{ fontSize: "9px", fontWeight: 700, color: C.text, textTransform: "uppercase", letterSpacing: "0.5px", lineHeight: 1.1 }}>City's LMA</div>
                         <div style={{ fontFamily: "'Inter',system-ui,sans-serif", fontWeight: 700, fontSize: "17px", whiteSpace: "nowrap", color: neededRaisePct?.delta == null ? C.textDim : neededRaisePct.delta > 0.005 ? C.danger : C.green }}>{raiseLabel(neededRaisePct?.delta)}</div>
                       </div>
-                      )}
                       <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", background: `linear-gradient(180deg, rgba(154,118,54,0.10), ${C.bg})`, border: `1px solid ${C.gold}`, borderRadius: "8px", padding: "7px 10px" }}>
-                        <div style={{ fontSize: "9px", fontWeight: 700, color: C.gold, textTransform: "uppercase", letterSpacing: "0.5px", lineHeight: 1.1 }}>{persMode ? "PERSable" : "True Comp"}</div>
+                        <div style={{ fontSize: "9px", fontWeight: 700, color: C.gold, textTransform: "uppercase", letterSpacing: "0.5px", lineHeight: 1.1 }}>True Comp</div>
                         <div style={{ fontFamily: "'Inter',system-ui,sans-serif", fontWeight: 700, fontSize: "17px", whiteSpace: "nowrap", color: trueRaiseNeeded?.pct == null ? C.textDim : trueRaiseNeeded.pct > 0.005 ? C.danger : C.green }}>{raiseLabel(trueRaiseNeeded?.pct)}</div>
                       </div>
                     </div>
@@ -1110,7 +1239,7 @@ export default function ComparisonTool() {
                     <strong style={{ color: C.textMuted }}>Notes:</strong><br />
                     &middot; True Total Comp adds the value of holiday pay, vacation, and sick leave to the City-method comparison. Per-agency accrual hours and formulas from the source study.<br />
                     &middot; All values per 2912 hrs/yr (56 hrs/wk). Base rate and raises pulled live from the Roseville tab; Special Operations and Longevity editable as % of base.<br />
-                    &middot; 55th Percentile = PERCENTILE(8 comparison agencies, 0.55), Roseville excluded. Hazmat/Rescue defaults to 0 (excluded) per the source study.<br />
+                    &middot; 55th Percentile = PERCENTILE({agenciesOn.size} comparison agencies, 0.55), Roseville excluded. Hazmat/Rescue defaults to 0 (excluded) per the source study.<br />
                     &middot; <strong>Survey date 9/1/2027:</strong> comparison agencies’ 2028 raises are excluded (after the survey). Roseville’s 2028 is the LMA raise being solved for — type it in to see whether Roseville lands over or under the 55th percentile.<br />
                     &middot; For informational and negotiation reference purposes only.
                   </div>
@@ -1118,6 +1247,9 @@ export default function ComparisonTool() {
               </section>
             </>
           )}
+
+          {activeMethodology === "paycheck" && <MyPaycheck C={C} />}
+          {activeMethodology === "payaudit" && admin && <PayAudit C={C} />}
 
           {BUILT_TABS.indexOf(activeMethodology) === -1 && (
             <section>
@@ -1282,6 +1414,106 @@ export default function ComparisonTool() {
             </section>
           )}
 
+          {activeMethodology === "recruit" && (() => {
+            const rdata = recruitDataset(sharedDataset);
+            const rnames = rdata.filter(a => !a.highlight).map(a => a.name);
+            const ron = rnames.filter(n => agenciesOn.has(n));
+            // computeTrue lets a per-cell edit override the dataset, so the Special
+            // Operations / Longevity / Other Pay editors on the other tabs would leak
+            // in here and re-inflate values a day-one hire has not earned. Roseville's
+            // 5% operational incentive did exactly that - $427.31 on its own row while
+            // every other agency read $0. Strip those three keys for this tab only.
+            const stripEarned = src => Object.fromEntries(Object.entries(src || {}).map(([k, v]) => {
+              const o = Object.assign({}, v);
+              delete o.specialPct; delete o.longevityPct; delete o.otherAmt;
+              return [k, o];
+            }));
+            const rows = buildTrueComp(raisesWithCos, stripEarned(trueEditsDecimal), effEnabledArr, stripEarned(cellEdits), ron, rdata);
+            const meta = Object.fromEntries(rdata.map(a => [a.name, a]));
+            const rsv = rows.find(r => r.highlight);
+            const pctRow = rows.find(r => r.isPercentile);
+            const gap = (rsv && pctRow) ? pctRow.tc_monthlyGross - rsv.tc_monthlyGross : null;
+            // Special Operations comes off entirely: a new member holds no hazmat or
+            // rescue assignment, so the column is zero for everyone and only invites
+            // the misreading that it was counted.
+            const COLS = TRUE_COLUMNS.filter(c => c.group !== "Raises" && c.key !== "tc_special");
+            return (
+            <section style={{ marginTop: 0, paddingBottom: "12px" }}>
+              <div className="wrap">
+                <div className="sec-head"><div className="sec-tag">Recruitment &mdash; Day One</div></div>
+                <div style={{ fontSize: "13px", color: C.textMuted, lineHeight: 1.6, maxWidth: "900px", marginBottom: "13px" }}>
+                  The same elements, the same 55th-percentile maths and the same include/exclude boxes as the True 55% tab &mdash; rebuilt for a brand-new Firefighter/Paramedic. Four things change and nothing else:
+                  base pay becomes <strong style={{ color: C.text }}>Step 1 of the first working firefighter class</strong> (academy, recruit and trainee classes excluded &mdash; the class used is named on every row);
+                  <strong style={{ color: C.text }}> education, special operations and longevity go to zero</strong>, because a day-one hire has earned none of them, while paramedic and stackable EMT pay stay because that is the job;
+                  <strong style={{ color: C.text }}> vacation drops to the entry tier</strong>, with sick and holiday unchanged since no comparable agency tiers those by seniority;
+                  and <strong style={{ color: C.text }}>deferred compensation stays for everyone except Roseville</strong>, whose 3% does not begin until completion of year 5 while the others pay from day one.
+                </div>
+                {rsv && pctRow && (
+                  <div className="stat-row" style={{ marginBottom: "13px" }}>
+                    <div className="stat gold"><div className="l">Roseville day-one total</div><div className="v">{fmtDollar(rsv.tc_monthlyGross)}</div><div className="sub">{meta[rsv.name] ? meta[rsv.name]._recruitClass : ""}</div></div>
+                    <div className="stat purple"><div className="l">55th Percentile &mdash; day one</div><div className="v">{fmtDollar(pctRow.tc_monthlyGross)}</div><div className="sub">{ron.length} comparison agencies</div></div>
+                    <div className="stat"><div className="l">Roseville gap on day one</div><div className="v" style={{ color: gap > 0 ? C.danger : C.green }}>{(gap > 0 ? "\u2212" : "+") + fmtDollar(Math.abs(gap))}</div><div className="sub">{gap > 0 ? "below the 55th percentile" : "at or above the 55th percentile"}</div></div>
+                    <div className="stat"><div className="l">Steps to top step</div><div className="v" style={{ color: C.danger }}>{meta[rsv.name] ? meta[rsv.name]._recruitSteps : "\u2014"}</div><div className="sub">most of this field finishes in 5</div></div>
+                  </div>
+                )}
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", minWidth: "1500px" }}>
+                    <thead>
+                      <tr>
+                        <th style={{ ...thBase, background: C.surface, textAlign: "left", minWidth: "150px", position: "sticky", left: 0, zIndex: 2 }}>Agency</th>
+                        <th style={{ ...thBase, background: C.surface, textAlign: "left", minWidth: "200px" }}>Class hired into</th>
+                        <th style={{ ...thBase, background: C.surface, textAlign: "right", minWidth: "60px" }}>Steps</th>
+                        {COLS.map((c, i) => (
+                          <th key={c.key} style={{ ...thBase, background: C.surface, textAlign: "right", minWidth: "96px", borderLeft: (i === 0 || c.group !== COLS[i - 1].group) ? `2px solid ${C.border}` : `1px solid ${C.border}`, color: c.group === "Total" ? C.accent : (GROUP_COLORS[c.group] || C.textMuted), fontSize: "11px" }}>
+                            {c.key === "tc_topStepHrly" ? "Step 1 Hrly" : c.key === "tc_ffMedicMonthly" ? "Step 1 + Medic" : c.key === "tc_monthlyGross" ? "Day-One Total" : c.label}
+                            {COLUMN_NOTES[TRUE_NOTE_KEYMAP[c.key]] && <NoteIcon onOpen={openNote} label={c.label} text={COLUMN_NOTES[TRUE_NOTE_KEYMAP[c.key]]} />}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map(row => {
+                        const isPerc = row.isPercentile;
+                        const m = meta[row.name];
+                        const off = !row.highlight && !isPerc && !agenciesOn.has(row.name);
+                        const rowBg = row.highlight ? "rgba(197,160,40,0.10)" : isPerc ? "rgba(139,92,246,0.08)" : "transparent";
+                        return (
+                          <tr key={row.name} style={{ background: rowBg, opacity: off ? 0.42 : 1 }}>
+                            <td style={{ ...tdBase, textAlign: "left", fontWeight: row.highlight || isPerc ? 700 : 500, color: row.highlight ? C.gold : isPerc ? "#a78bfa" : C.text, whiteSpace: "nowrap", position: "sticky", left: 0, zIndex: 1, background: row.highlight ? "#2a2616" : isPerc ? "#1d1a2b" : C.card }}>
+                              {admin && !row.highlight && !isPerc && <input type="checkbox" checked={agenciesOn.has(row.name)} onChange={() => toggleAgency(row.name)} title={agenciesOn.has(row.name) ? "Included \u2014 uncheck to drop from the 55th percentile" : (OFF_BY_DEFAULT.has(row.name) ? "Off by default \u2014 on the MOU Appendix B list but has unsourced fields. Check to include anyway." : "Excluded \u2014 check to include")} style={{ marginRight: "7px", cursor: "pointer", verticalAlign: "middle", accentColor: C.accent }} />}
+                              {row.highlight ? "\u2b50 " : isPerc ? "\u25c6 " : ""}{row.shortName || row.name}
+                              {m && m._recruitNote && <NoteIcon onOpen={openNote} label={`${row.shortName} \u2014 day-one basis`} text={m._recruitNote} />}
+                            </td>
+                            <td style={{ ...tdBase, textAlign: "left", fontSize: "10.5px", color: C.textDim }}>{isPerc ? "\u2014" : (m ? m._recruitClass : "")}</td>
+                            <td style={{ ...tdBase, textAlign: "right", color: (m && m._recruitSteps >= 8) ? C.danger : C.textMuted, fontWeight: (m && m._recruitSteps >= 8) ? 700 : 400 }}>{isPerc ? "\u2014" : (m && m._recruitSteps != null ? m._recruitSteps : "\u2014")}</td>
+                            {COLS.map((c, i) => {
+                              const v = row[c.key];
+                              const isTot = c.key === "tc_monthlyGross";
+                              const flag = !isPerc && m && ((c.key === "tc_topStepHrly" && m._recruitDerived) || (c.key === "tc_ffMedicMonthly" && m._recruitDerived) || (c.key === "tc_vacation" && m._recruitVacaUnverified));
+                              const noteText = (!isPerc && AGENCY_NOTES[row.name]) ? AGENCY_NOTES[row.name][c.key] : null;
+                              return (
+                                <td key={c.key} style={{ ...tdBase, textAlign: "right", borderLeft: (i === 0 || c.group !== COLS[i - 1].group) ? `2px solid ${C.border}` : `1px solid ${C.border}`, fontWeight: isTot || row.highlight || isPerc ? 700 : 400, color: isTot ? (row.highlight ? C.gold : isPerc ? "#a78bfa" : C.text) : C.textMuted }}>
+                                  {(v === null || v === undefined) ? <span style={{ color: C.danger }}>&mdash;</span> : fmtDollar(v)}
+                                  {flag && <span title="Derived or unverified \u2014 see the row note" style={{ color: C.danger, marginLeft: "3px", fontWeight: 700 }}>*</span>}
+                                  {noteText && <NoteIcon onOpen={openNote} label={`${row.shortName} \u00b7 ${c.label}`} text={noteText} />}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <div style={{ fontSize: "10.5px", color: C.textDim, lineHeight: 1.6, marginTop: "10px" }}>
+                  &middot; 55th Percentile = PERCENTILE({ron.length} comparison agencies, 0.55) on the day-one total, Roseville excluded &mdash; the same formula the other two tabs use.<br />
+                  &middot; <strong style={{ color: C.danger }}>*</strong> Sacramento Metro&rsquo;s Step 1 is derived from its top step using the 5-step / 5%-per-step structure (no usable Metro salary schedule has ever been produced for this project), and its entry vacation came from a model summary of the MOU rather than verbatim contract text.<br />
+                  &middot; Roseville also shows $0 City RHS and a 1% rather than 5% employee RHS: the City contribution does not start until five years of service and the employee contribution ramps 1%/yr to its cap.<br />
+                  &middot; Sacramento City&rsquo;s holiday accrual is tied to its vacation tier, so the holiday hours carried here are a top-tier figure and overstate a recruit. Davis and West Sacramento have no paramedic classification at all &mdash; their firefighters need only an EMT, which is why Step 1 and Step 1 + Medic are identical for both.
+                </div>
+              </div>
+            </section>
+          );})()}
           {activeMethodology === "retmed" && admin && (
             <section style={{ marginTop: "0", paddingBottom: "12px" }}>
               <div className="wrap">
@@ -1377,8 +1609,13 @@ export default function ComparisonTool() {
           )}
 
           {activeMethodology === "total4yr" && admin && (() => {
-            // Single source of hypothetical raises: the City 55% tab's Roseville 2028 box.
-            const dr = (parseFloat(raises["City of Roseville"]?.raise2028) || 0) / 100;
+            // The 2028 LMA raise shown here IS the City 55% tab's headline "raise needed."
+            // neededRaisePct.total = the full 2028 raise that lands Roseville on the 55th
+            // percentile = whatever is already typed into Roseville's 2028 cell PLUS the
+            // solver's remaining delta. At the default (2028 cell = 0) total === delta, so
+            // this box reads exactly the same number as the City 55% headline. Using .total
+            // rather than .delta keeps 2028/2029 pay correct if a 2028 raise is ever entered.
+            const dr = (neededRaisePct?.total ?? 0) / 100;
             // Drift guard: the rank rows below are historical snapshots of the 4-year deal,
             // not live calculations, so they are not derived. This re-computes the 2026
             // FF Medic row from the verified dataset and flags any mismatch rather than
@@ -1435,7 +1672,7 @@ export default function ComparisonTool() {
                 </div>
 
                 <div className="fade" style={{ fontSize: "12.5px", color: C.textMuted, lineHeight: 1.6, marginBottom: "18px", padding: "11px 14px", background: "rgba(73,89,45,0.06)", border: `1px solid ${C.border}`, borderRadius: "10px" }}>
-                  <strong style={{ color: C.accent }}>Plug in the 2028 LMA raise</strong> (editable in the 2028 block below). Everything from 2028 forward &mdash; the 2029 numbers and the total-gain cards above &mdash; recalculates so you can see exactly what each point of LMA raise is worth to the contract. Saved in this browser.
+                  <strong style={{ color: C.accent }}>The 2028 LMA raise is the City 55% number.</strong> It mirrors that tab&rsquo;s headline &mdash; the 2028 raise Roseville needs to reach the 55th percentile under the city&rsquo;s own LMA methodology, which is what we actually get paid. Everything from 2028 forward &mdash; the 2029 rows and the total-gain cards above &mdash; recalculates from it. Change the inputs on the City 55% tab and this moves with them.
                 </div>
 
                 {/* Per-year tables */}
@@ -1444,11 +1681,11 @@ export default function ComparisonTool() {
                     <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap", marginBottom: "4px" }}>
                       <div style={{ fontFamily: "'Source Serif 4',Georgia,serif", fontWeight: 700, fontSize: "22px", color: Y.baseline ? C.blue : C.accent }}>{Y.yr}</div>
                       {Y.baseline && <span style={{ fontSize: "10px", fontWeight: 700, color: C.blue, textTransform: "uppercase", letterSpacing: "1px", border: `1px solid ${C.blue}`, borderRadius: "20px", padding: "2px 9px" }}>Baseline</span>}
-                      <div style={{ fontSize: "12px", fontWeight: 600, color: C.gold, textTransform: "uppercase", letterSpacing: "0.5px" }}>{Y.sub}</div>
+                      <div style={{ fontSize: "12px", fontWeight: 600, color: C.gold, textTransform: "uppercase", letterSpacing: "0.5px" }}>{Y.yr === "2028" ? `LMA at ${(dr * 100).toFixed(2)}%` : Y.sub}</div>
                       {Y.yr === "2028" && (
                         <div style={{ display: "inline-flex", alignItems: "center", gap: "7px", background: "rgba(154,118,54,0.10)", border: `1px solid ${C.gold}`, borderRadius: "8px", padding: "5px 10px" }}>
                           <span style={{ fontSize: "11px", fontWeight: 700, color: C.accent, textTransform: "uppercase", letterSpacing: "0.5px" }}>LMA raise</span>
-                          <span title="Set on the City 55% tab — that raise editor is the single place hypothetical raises are entered." style={{ width: "58px", background: C.surface, border: `1.5px dashed ${C.gold}`, borderRadius: "5px", color: C.text, fontSize: "13px", fontWeight: 700, padding: "3px 6px", textAlign: "right", fontFamily: "inherit", display: "inline-block" }}>{(parseFloat(raises["City of Roseville"]?.raise2028) || 0).toFixed(2)}</span>
+                          <span title="Mirrors the City 55% tab's headline — the 2028 raise Roseville needs to reach the 55th percentile under the city's own LMA methodology. Not editable here; it moves when the City 55% tab moves." style={{ width: "58px", background: C.surface, border: `1.5px dashed ${C.gold}`, borderRadius: "5px", color: C.text, fontSize: "13px", fontWeight: 700, padding: "3px 6px", textAlign: "right", fontFamily: "inherit", display: "inline-block" }}>{(dr * 100).toFixed(2)}</span>
                           <span style={{ fontSize: "13px", fontWeight: 700, color: C.text }}>%</span>
                           {false && (
                             <button onClick={() => setDealR28("0")} title="Reset 2028 raise to 0%" style={{ background: "none", border: "none", cursor: "pointer", color: C.textDim, fontSize: "14px", lineHeight: 1, padding: "0 2px" }}>&#x21bb;</button>
@@ -1528,18 +1765,30 @@ export default function ComparisonTool() {
           {activeMethodology === "truecost" && admin && (() => {
             const wc = (parseFloat(wcRate) || 0) / 100;
             const health = TC_KAISER_FAMILY_MO * TC_HEALTH_EMPLOYER_PCT * 12;
+            const cashPay  = TC_BASE * (1 + TC_ED_PCT + TC_SPECIAL_PCT + TC_LONGEV_PCT);
+            const regHrly  = cashPay / 2912;
+            const otHrly   = 1.5 * regHrly;
+            const holidayY = (TC_BASE / 2912) * TC_HOLIDAY_HRS;
+            // Vacation and sick pay is already inside the 2,912-hour salary; adding it again would
+            // count the same dollars twice. What leave actually costs is the backfill overtime.
+            const backfill = TC_VACSICK_HRS * otHrly;
             const layers = [
-              { k: "base",   lbl: "Base salary",              note: "FF-Paramedic top step (Schedule B)", amt: TC_BASE, verified: true, base: true, color: C.text },
-              { k: "pers",   lbl: "CalPERS employer pension", note: "57.33% of pay — FY2026-27 Roseville Safety rate", amt: TC_BASE * TC_PERS_PCT, verified: true, color: C.danger },
+              { k: "base",   lbl: "Cash pay",          note: "base + paramedic + education 15% + special ops 5% + longevity 2.5%", amt: cashPay, verified: true, base: true, color: C.text },
+              { k: "hol",    lbl: "Holiday in lieu",   note: TC_HOLIDAY_HRS + " hrs paid as cash on top of the 2,912-hr salary", amt: holidayY, verified: true, color: C.gold },
+              { k: "pers",   lbl: "CalPERS employer pension",      note: (TC_PERS_NORMAL_PCT*100).toFixed(2) + "% of pay — employer normal cost: what this year's pension benefit actually costs. The City's unfunded-liability payment is deliberately NOT charged here; see the note below.", amt: cashPay * TC_PERS_NORMAL_PCT, verified: false, color: C.danger },
               { k: "health", lbl: "Health (80% of Kaiser)",   note: "City pays 80% of family Kaiser premium", amt: health, verified: true, color: C.accent },
-              { k: "wc",     lbl: "Workers' comp",            note: "% of pay — enter Roseville's actual rate", amt: TC_BASE * wc, verified: false, editable: true, color: C.gold },
+              { k: "wc",     lbl: "Workers' comp",            note: "% of pay — enter Roseville's actual rate", amt: cashPay * wc, verified: false, editable: true, color: C.gold },
+              { k: "back",   lbl: "Leave backfill (OT)", note: TC_VACSICK_HRS + " hrs of vacation + sick covered at OT — what leave actually costs, not its pay", amt: backfill, verified: true, color: C.percentile },
               { k: "defc",   lbl: "Deferred comp (3%)",       note: "3% after 5 yrs of service", amt: TC_BASE * TC_DEFCOMP_PCT, verified: true, color: C.blue },
               { k: "dent",   lbl: "Dental + vision",          note: "$180/mo", amt: TC_DENTAL_MO * 12, verified: true, color: C.percentile },
-              { k: "medi",   lbl: "Medicare (1.45%)",         note: "Social Security: $0 — not in SS", amt: TC_BASE * TC_MEDICARE_PCT, verified: true, color: C.blue },
+              { k: "medi",   lbl: "Medicare (1.45%)",         note: "Social Security: $0 — not in SS", amt: (cashPay + holidayY) * TC_MEDICARE_PCT, verified: true, color: C.blue },
+              { k: "rhs",    lbl: "City RHS",           note: "employer retiree health savings contribution", amt: TC_CITY_RHS_MO * 12, verified: true, color: C.green },
+              { k: "unif",   lbl: "Uniform allowance",  note: "annual uniform allowance", amt: TC_UNIFORM_YR, verified: true, color: C.gold },
+              { k: "life",   lbl: "Life + LTD",         note: "employer-paid life and long-term disability", amt: (TC_LIFE_MO + TC_LTD_MO) * 12, verified: true, color: C.blue },
             ];
             const total = layers.reduce((a, L) => a + L.amt, 0);
-            const addOns = total - TC_BASE;
-            const mult = total / TC_BASE;
+            const addOns = total - cashPay;
+            const mult = total / cashPay;
             const fmt = (v) => fmtDollar0(v);
             const maxAmt = Math.max(...layers.map(L => L.amt));
             return (
@@ -1548,7 +1797,7 @@ export default function ComparisonTool() {
                 <div className="sec-head fade">
                   <div className="sec-tag">Private</div>
                   <div className="sec-title">True Cost of an Employee</div>
-                  <div className="sec-sub">What one top-step Firefighter-Paramedic actually costs the City — base pay plus every employer-paid benefit on top. Family health coverage. Every line is Roseville-sourced except workers' comp (editable below).</div>
+                  <div className="sec-sub">What one top-step Firefighter-Paramedic actually costs the City — all cash pay, holiday in lieu, every employer-paid benefit, and the overtime it takes to cover their leave. Family health coverage. Every line is Roseville-sourced except workers' comp (editable below).</div>
                 </div>
 
                 {/* Headline */}
@@ -1556,7 +1805,7 @@ export default function ComparisonTool() {
                   <div style={{ background: `linear-gradient(160deg, ${C.accent}, #35431f)`, color: "#fff", borderRadius: "16px", padding: "24px", boxShadow: "0 16px 40px rgba(16,42,67,.18)" }}>
                     <div style={{ fontSize: "12px", fontWeight: 700, textTransform: "uppercase", letterSpacing: "1.5px", color: "#e8d9b8" }}>True cost multiplier</div>
                     <div style={{ fontFamily: "'Source Serif 4',Georgia,serif", fontWeight: 800, fontSize: "60px", lineHeight: 1, margin: "8px 0 4px" }}>{mult.toFixed(2)}&times;</div>
-                    <div style={{ fontSize: "13px", color: "rgba(255,255,255,0.85)" }}>every $1 of base = ${mult.toFixed(2)} out the door</div>
+                    <div style={{ fontSize: "13px", color: "rgba(255,255,255,0.85)" }}>every $1 of cash pay = ${mult.toFixed(2)} out the door</div>
                   </div>
                   <div style={{ background: `linear-gradient(180deg, ${C.card}, ${C.bg})`, border: `1px solid ${C.gold}`, borderRadius: "16px", padding: "24px", position: "relative", overflow: "hidden" }}>
                     <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: "3px", background: `linear-gradient(90deg, ${C.gold}, transparent)` }} />
@@ -1600,16 +1849,16 @@ export default function ComparisonTool() {
                 {/* Notes */}
                 <div className="fade" style={{ fontSize: "11.5px", color: C.textDim, lineHeight: 1.9, padding: "14px 16px", background: C.card, border: `1px solid ${C.border}`, borderRadius: "12px" }}>
                   <div style={{ color: C.textMuted, fontWeight: 700, marginBottom: "4px" }}>How to read this</div>
-                  <div>The pension alone (57.33%) is the biggest add — and most of that is the City paying down unfunded liability, which employees share none of. PEPRA's 50/50 split only covers this year's benefit (normal cost), not the pension debt.</div>
+                  <div>The pension line above is <strong>employer normal cost only</strong> &mdash; what this year&rsquo;s benefit costs. The City&rsquo;s unfunded-liability payment is a fixed debt on past service and is deliberately left out, because dividing a fixed debt by headcount says nothing about what one employee costs. Employees contribute nothing toward that debt in any case: their 15.25% PEPRA rate covers normal cost only.</div>
                   <div style={{ marginTop: "6px" }}><span style={{ color: C.gold, fontWeight: 700 }}>Workers' comp is an estimate.</span> Roseville doesn't publish a fire-specific rate; it's an internal cost-allocation number from City Finance/Risk Management. Enter the real figure above and the total updates.</div>
-                  <div style={{ marginTop: "6px" }}>Conservative note: CalPERS, Medicare &amp; workers' comp actually apply to PERSable/total pay (base + incentives), which runs higher than base — so the real dollar cost is somewhat above this. Based on $128,211.57 base (3/21/2026 Schedule B).</div>
+                  <div style={{ marginTop: "6px" }}>Fixed 11/13/2026: CalPERS, Medicare and workers' comp are now applied to CASH PAY (base + paramedic + education 15% + special ops 5% + longevity 2.5%), not to base alone, which is what they are actually charged on. Vacation and sick pay is NOT added on top — it is already inside the 2,912-hour salary, so counting it again would be the same dollars twice; leave appears instead as the backfill overtime it really costs. Base figure tracks the verified top step and the City 55% raise editor.</div>
                 </div>
 
                 {/* Pension source callout */}
                 <div className="fade" style={{ marginTop: "14px", padding: "16px 18px", background: "rgba(154,118,54,0.08)", border: `1px solid ${C.gold}`, borderRadius: "12px" }}>
-                  <div style={{ fontSize: "13px", fontWeight: 700, color: C.gold, textTransform: "uppercase", letterSpacing: "0.5px", marginBottom: "6px" }}>Where the 57.33% pension rate comes from</div>
+                  <div style={{ fontSize: "13px", fontWeight: 700, color: C.gold, textTransform: "uppercase", letterSpacing: "0.5px", marginBottom: "6px" }}>Where the pension numbers come from</div>
                   <div style={{ fontSize: "12.5px", color: C.textMuted, lineHeight: 1.75 }}>
-                    This is the City&rsquo;s actual CalPERS employer contribution rate for FY2026-27, from CalPERS&rsquo;s own Annual Valuation Report for the Roseville Safety Plan (June 30, 2024 valuation). It breaks down as <strong>22.81% employer normal cost</strong> (the City&rsquo;s share of this year&rsquo;s benefit) plus a <strong>$13,243,430 unfunded-liability payment</strong> &mdash; which is <strong>34.52% of the $38.4M projected payroll</strong>. 22.81% + 34.52% = <strong style={{ color: C.text }}>57.33%</strong>. The plan&rsquo;s total unfunded liability is <strong>$152,854,672</strong>, and employees pay none of it &mdash; their 15.25% PEPRA share only covers normal cost. Overtime is not pensionable, so it carries none of this.
+                    CalPERS charges an employer two ways. <strong>Employer normal cost</strong> is a true percentage of reportable payroll &mdash; CalPERS&rsquo;s own valuations describe it as &ldquo;expressed as a percentage of payroll and paid as payroll is reported.&rdquo; The <strong>Unfunded Accrued Liability</strong> is a <strong>fixed dollar amount</strong>, &ldquo;billed monthly or prepaid annually in dollars.&rdquo; <strong style={{ color: C.text }}>Only normal cost appears above.</strong> The unfunded liability is excluded on purpose: it is a fixed debt on past service, so dividing it by headcount produces a number that rises when the City employs fewer people and falls when it employs more, while the amount owed never changes. That is a debt payment, not the cost of employing someone, and quoting it as a per-employee cost would not survive scrutiny. It remains worth knowing separately &mdash; Roseville&rsquo;s safety plan carries a reported <strong>$13,243,430</strong> annual unfunded-liability payment against a <strong>$152,854,672</strong> total liability, and employees contribute nothing toward it: the 15.25% PEPRA member rate covers normal cost only. <strong style={{ color: C.danger }}>Those plan figures are unverified</strong> and need the CalPERS Annual Valuation Report for the Roseville Safety Fire plan &mdash; which may also be a different plan from the one these came from. Overtime is not pensionable, so it carries neither cost.
                   </div>
                   <a href="https://www.calpers.ca.gov/documents/roseville-city-safety-2024/download" target="_blank" rel="noopener noreferrer" style={{ display: "inline-block", marginTop: "9px", fontSize: "12px", fontWeight: 700, color: C.accent, textDecoration: "underline" }}>View the CalPERS valuation report (PDF) &rarr;</a>
                 </div>
@@ -1625,12 +1874,39 @@ export default function ComparisonTool() {
             const SHIFT = 24, YR_HRS = 2912;
             const leavePer = (vac + sick) * SHIFT + hol;
             const holes = leavePer * members;
-            const baseHourly = TC_BASE / YR_HRS;
+            // FLSA overtime runs on the REGULAR RATE - base plus every non-discretionary premium
+            // (paramedic, education, special ops, longevity) - not on base alone.
+            const cashPayOT = TC_BASE * (1 + TC_ED_PCT + TC_SPECIAL_PCT + TC_LONGEV_PCT);
+            // Backfilling leave is CONTRACT overtime, and Roseville MOU Art. II F.2 sets that at
+            // "one and one-half (1 1/2) the employee's BASE hourly rate" - contract OT expressly
+            // covers "all extra shift assignments". The FLSA regular rate (base + paramedic,
+            // education, special ops, longevity) only governs once hours ACTUALLY WORKED exceed
+            // 182 in the 24-day period, and Art. II E excludes holiday, sick, CTO, vacation and
+            // floating holidays from FLSA hours worked - so leave backfill rarely crosses it.
+            // Art. II A runs a dual calculation and pays the greater of the two, making the base
+            // rate the floor for this kind of overtime. Pricing backfill at the regular rate
+            // overstated what the City actually spends.
+            const baseHourly = TC_BASE / YR_HRS;   // MOU contract-OT basis: BASE hourly rate
             const otRate = mult * baseHourly;
-            const otCost = holes * otRate;
+            // Both sides must carry the same employer burden or the comparison is rigged.
+            // Overtime carries no pension (CalPERS excludes OT from compensation earnable), no
+            // health, no uniform, no RHS - but it DOES carry Medicare at 1.45% on all OT wages,
+            // and workers' comp, which per the WCIRB payroll rules includes "Overtime ('straight
+            // time' portion only)" and excludes the "Premium portion of overtime pay (the increase
+            // above the regular rate of pay)" - so the premium is charged on the straight-time
+            // equivalent, not on the time-and-a-half.
             // fully-loaded FTE cost (same stack as Cost of Employee tab)
             const wc = (parseFloat(wcRate) || 0) / 100;
-            const loadedFTE = TC_BASE + TC_BASE * TC_PERS_PCT + TC_KAISER_FAMILY_MO * TC_HEALTH_EMPLOYER_PCT * 12 + TC_BASE * wc + TC_BASE * TC_DEFCOMP_PCT + TC_DENTAL_MO * 12 + TC_BASE * TC_MEDICARE_PCT;
+            const otWages  = holes * otRate;
+            const otWCBase = holes * baseHourly;   // straight-time portion only, per WCIRB
+            const otBurden = otWCBase * wc + otWages * TC_MEDICARE_PCT;
+            const otCost   = otWages + otBurden;
+            const holidayOT = (TC_BASE / YR_HRS) * TC_HOLIDAY_HRS;
+            const loadedFTE = cashPayOT + holidayOT + cashPayOT * TC_PERS_NORMAL_PCT
+              + TC_KAISER_FAMILY_MO * TC_HEALTH_EMPLOYER_PCT * 12 + cashPayOT * wc
+              + TC_BASE * TC_DEFCOMP_PCT + TC_DENTAL_MO * 12
+              + (cashPayOT + holidayOT) * TC_MEDICARE_PCT
+              + TC_CITY_RHS_MO * 12 + TC_UNIFORM_YR + (TC_LIFE_MO + TC_LTD_MO) * 12;
             const coveragePerFTE = Math.max(0, YR_HRS - leavePer);
             const ftes = coveragePerFTE > 0 ? holes / coveragePerFTE : 0;
             const hireCost = ftes * loadedFTE;
@@ -1671,7 +1947,7 @@ export default function ComparisonTool() {
                     <div style={{ fontSize: "12px", fontWeight: 700, textTransform: "uppercase", letterSpacing: "1px", color: C.danger }}>Hire enough FTEs</div>
                     <div style={{ fontFamily: "'Source Serif 4',Georgia,serif", fontWeight: 800, fontSize: "32px", lineHeight: 1.05, margin: "8px 0 4px", color: C.text }}>{fmt(hireCost)}</div>
                     <div style={{ fontSize: "12px", color: C.textMuted }}>{ftes.toFixed(1)} positions &times; {fmt(loadedFTE)} loaded</div>
-                    <div style={{ fontSize: "11.5px", color: C.textDim, marginTop: "6px" }}>Each one carries 57% pension + benefits — forever.</div>
+                    <div style={{ fontSize: "11.5px", color: C.textDim, marginTop: "6px" }}>Each one carries normal-cost pension plus every benefit &mdash; forever.</div>
                   </div>
                 </div>
 
@@ -1689,16 +1965,37 @@ export default function ComparisonTool() {
                     <div>Leave per member: ({vac} + {sick}) shifts &times; 24 + {hol} holiday = <strong>{leavePer.toLocaleString()} hrs/yr</strong></div>
                     <div>Holes to fill: {leavePer.toLocaleString()} &times; {members} members = <strong>{Math.round(holes).toLocaleString()} hrs/yr</strong></div>
                     <div>Each new hire nets {YR_HRS.toLocaleString()} &minus; {leavePer.toLocaleString()} = <strong>{coveragePerFTE.toLocaleString()} coverage hrs</strong> (they take leave too) &rarr; <strong>{ftes.toFixed(1)} FTEs needed</strong></div>
-                    <div>Base hourly: ${baseHourly.toFixed(2)} (top-step FF-Paramedic, $128,211.57 &divide; 2,912)</div>
+                    {/* Live arithmetic - every figure recomputes from the member / leave / rate inputs above. */}
+                    <div className="fade" style={{ marginTop:"16px", background:C.card, border:`1px solid ${C.border}`, borderRadius:"12px", padding:"14px 16px" }}>
+                      <div style={{ fontSize:"13px", fontWeight:800, color:C.accent, textTransform:"uppercase", letterSpacing:"0.5px", marginBottom:"2px" }}>How this number is built</div>
+                      <div style={{ fontSize:"11.5px", color:C.textDim, marginBottom:"10px" }}>Recalculates from the boxes above &mdash; change members, leave or the OT multiplier and every line moves.</div>
+                      <table style={{ width:"100%", borderCollapse:"collapse", fontSize:"12.5px", maxWidth:"660px" }}>
+                        <tbody>
+                      <tr style={{ borderTop:`1px solid ${C.border}` }}><td style={{ padding:"6px 8px", color:C.textMuted }}>Contract OT &mdash; {holes.toLocaleString()} hrs @ ${(mult*baseHourly).toFixed(2)}</td><td style={{ padding:"6px 8px", textAlign:"right", fontVariantNumeric:"tabular-nums", whiteSpace:"nowrap", color:C.text }}>{fmt(otWages)}</td></tr>
+                      <tr style={{ borderTop:`1px solid ${C.border}` }}><td style={{ padding:"6px 8px", color:C.textMuted }}>+ workers&rsquo; comp {(wc*100).toFixed(1)}% on the straight-time portion (${baseHourly.toFixed(2)}/hr)</td><td style={{ padding:"6px 8px", textAlign:"right", fontVariantNumeric:"tabular-nums", whiteSpace:"nowrap", color:C.text }}>{fmt(otWCBase * wc)}</td></tr>
+                      <tr style={{ borderTop:`1px solid ${C.border}` }}><td style={{ padding:"6px 8px", color:C.textMuted }}>+ Medicare {(TC_MEDICARE_PCT*100).toFixed(2)}% on all OT wages</td><td style={{ padding:"6px 8px", textAlign:"right", fontVariantNumeric:"tabular-nums", whiteSpace:"nowrap", color:C.text }}>{fmt(otWages * TC_MEDICARE_PCT)}</td></tr>
+                          <tr style={{ borderTop:`2px solid ${C.border}` }}><td style={{ padding:"7px 8px", fontWeight:800, color:C.text }}>OT total</td><td style={{ padding:"7px 8px", textAlign:"right", fontWeight:800, fontVariantNumeric:"tabular-nums", whiteSpace:"nowrap", color:C.text }}>{fmt(otCost)}</td></tr>
+                      <tr style={{ borderTop:`1px solid ${C.border}` }}><td style={{ padding:"6px 8px", color:C.textMuted }}>{ftes.toFixed(1)} FTEs &times; {fmt(loadedFTE)} loaded</td><td style={{ padding:"6px 8px", textAlign:"right", fontVariantNumeric:"tabular-nums", whiteSpace:"nowrap", color:C.text }}>{fmt(hireCost)}</td></tr>
+                          <tr style={{ borderTop:`2px solid ${C.accent}` }}><td style={{ padding:"8px", fontWeight:800, color:C.accent, fontSize:"13.5px" }}>The City saves</td><td style={{ padding:"8px", textAlign:"right", fontWeight:800, fontSize:"15px", fontVariantNumeric:"tabular-nums", whiteSpace:"nowrap", color: savings>=0?C.green:C.danger }}>{fmt(savings)}</td></tr>
+                        </tbody>
+                      </table>
+                      <div style={{ marginTop:"10px", paddingTop:"9px", borderTop:`1px solid ${C.border}`, fontSize:"12.5px", color:C.text }}>
+                        Per hour of coverage: <strong style={{ color:C.danger }}>${(loadedFTE/coveragePerFTE).toFixed(2)}</strong> from a new hire versus
+                        {" "}<strong style={{ color:C.green }}>${(otCost/holes).toFixed(2)}</strong> on contract overtime &mdash;
+                        {" "}hiring costs <strong>{(((loadedFTE/coveragePerFTE)/(otCost/holes)-1)*100).toFixed(0)}% more</strong> per covered hour.
+                      </div>
+                    </div>
+                    <div><strong>Contract OT rate: ${(mult*baseHourly).toFixed(2)}/hr</strong> &mdash; 1.5 &times; the base hourly rate of ${baseHourly.toFixed(2)}, per MOU Art. II F.2, which sets contract overtime at &ldquo;one and one-half the employee&rsquo;s base hourly rate&rdquo; and defines it to include &ldquo;all extra shift assignments.&rdquo; The higher FLSA regular rate applies only once hours ACTUALLY WORKED pass 182 in the 24-day period &mdash; and Art. II E excludes holiday, sick, CTO, vacation and floating holidays from FLSA hours worked, so leave backfill rarely reaches it. The City runs a dual calculation (Art. II A) and pays whichever is greater, so this is the floor.</div>
+                    <div style={{ marginTop:"4px" }}>The loaded FTE here ({fmtDollar0(loadedFTE)}) is lower than the Cost of Employee tab&rsquo;s total for two reasons. That tab charges each member the overtime needed to backfill their own leave &mdash; a new hire cannot be charged for backfilling themselves, since their leave is already netted out of the 2,480 coverage hours above. And that tab carries the blended pension rate, which includes a share of the City&rsquo;s unfunded liability; this one carries employer <strong>normal cost only</strong>, because the unfunded liability is a fixed bill on past service that does not grow when a position is added.</div>
                   </div>
                 </div>
 
                 {/* Notes */}
                 <div className="fade" style={{ fontSize: "11.5px", color: C.textDim, lineHeight: 1.9, padding: "14px 16px", background: C.card, border: `1px solid ${C.border}`, borderRadius: "12px" }}>
                   <div style={{ color: C.textMuted, fontWeight: 700, marginBottom: "4px" }}>Why this holds up</div>
-                  <div><strong>Overtime carries no pension.</strong> CalPERS doesn&rsquo;t count OT as pensionable, so an OT hour adds $0 to pension cost and $0 to the unfunded liability. A new FTE carries the full 57% pension load forever.</div>
+                  <div><strong>Both sides carry employer burden.</strong> Overtime carries no pension &mdash; CalPERS excludes OT from compensation earnable, so an OT hour adds $0 normal cost and $0 to the unfunded liability &mdash; and no health, dental, uniform or RHS. It does carry <strong>Medicare at 1.45%</strong> on all OT wages, and <strong>workers&rsquo; comp</strong>, which the WCIRB charges on the &ldquo;straight time&rdquo; portion of overtime only, excluding the premium portion above the regular rate. Both are in the OT figure above. The hire side carries employer <strong>normal cost only</strong> &mdash; the unfunded liability is a fixed bill on past service and does not grow because the City adds a position.</div>
                   <div style={{ marginTop: "6px" }}><strong>No pension spiking.</strong> PEPRA final comp is a 3-year average of base pay and excludes OT — so for anyone hired since 2013, overtime can&rsquo;t inflate a pension.</div>
-                  <div style={{ marginTop: "6px" }}><strong>Conservative on purpose.</strong> OT is figured at 1.5&times; base. The real FLSA regular rate is higher (it includes medic/EMT pay) — but that pay still carries no pension load, so the real-rate comparison still favors OT. Even if you assume new hires never take a day off ({YR_HRS.toLocaleString()} coverage hrs each), OT still saves about {fmt(savingsConsv)}/yr.</div>
+                  <div style={{ marginTop: "6px" }}><strong>Overtime is figured on the FLSA regular rate.</strong> 1.5× base plus paramedic, education, special ops and longevity — what Roseville actually pays, not 1.5× base alone. The hire side carries the full employer load on the same cash pay. Overtime carries no pension cost at all, which is the whole reason it beats hiring. Even if you assume new hires never take a day off ({YR_HRS.toLocaleString()} coverage hrs each), OT still saves about {fmt(savingsConsv)}/yr.</div>
                   <div style={{ marginTop: "6px" }}><strong>The honest limit.</strong> Dollar-for-dollar, OT is cheaper. The real reason to add staff is firefighter fatigue, injury risk and reliability — a safety decision, not a cost saving.</div>
                 </div>
               </div>
@@ -1732,7 +2029,11 @@ export default function ComparisonTool() {
               // heals itself the moment a year button is used.
               const lKey = "longevity__" + yearsOn;
               const lSaved = saved[lKey];
-              const rsvTrack = ROSEVILLE_SERVICE_PAY[hiredPost2017 ? "post2017" : "pre2017"];
+              // Roseville's service-pay track is decided by the Roseville hire date, so on
+              // these tabs it follows the "Hired here" box rather than the coarse global
+              // toggle: Art. VIII longevity for a pre-2017 hire, Art. IX Service Term Bonus
+              // for 2017-or-later. The two dates now agree instead of being set separately.
+              const rsvTrack = ROSEVILLE_SERVICE_PAY[hireYear >= 2017 ? "post2017" : "pre2017"];
               // Tiers are defined at 10/15/20/25. A year selection ABOVE the top defined
               // tier (30) must fall back to the highest tier at or below it - otherwise the
               // lookup misses and the row silently reverts to its 10-year longevity, which
@@ -1759,7 +2060,11 @@ export default function ComparisonTool() {
             // Classic mode is offered on Engineer and Captain only. The BC tab has no
             // Roseville row to compare against, so it stays on the sourced rates.
             const classicAvail = (rank === "engineer" || rank === "captain");
-            const classicOn = classicAvail && classicPers;
+            // Classic status is a fact about the member's CalPERS membership date, not a
+            // display preference - so it is derived here instead of being its own button.
+            // One date now drives both the employee PERS rates on the pay table and the
+            // formula in the retirement view, so the two can never contradict each other.
+            const classicOn = classicAvail && memberYear < 2013;
             const pensOn = classicAvail && pensMode;
             // Which figure the total column and the 55th percentile run on.
             const METRIC = pensOn ? "tc_pensionable" : "tc_monthlyGross";
@@ -1767,11 +2072,43 @@ export default function ComparisonTool() {
             // agenciesOnArr, NOT null. Passing null made these tabs ignore the agency on/off
             // checkboxes entirely, so unchecking an agency moved the 55th percentile on the
             // City and True tabs but silently left it unchanged here.
-            const rows = buildRankComparison(rank, verifyData, eff, agenciesOnArr, raises, { classic: classicOn, post2017: hiredPost2017 });
+            const rows = buildRankComparison(rank, verifyData, eff, agenciesOnArr, raises, { classic: classicOn, post2017: hireYear >= 2017 });
             const rsv = rows.find(r => r.highlight);
             const pct = rows.find(r => r.isPercentile);
-            const comps = rows.filter(r => !r.highlight && !r.isPercentile).sort((a,b)=>b[METRIC]-a[METRIC]);
-            const gap = (rsv && pct && pct[METRIC]) ? (rsv[METRIC]/pct[METRIC] - 1)*100 : null;
+            // ── Retirement value mode ──────────────────────────────────────────
+            // This button used to draw a panel and leave the table untouched, so the
+            // ranking never reflected retiree medical and the agencies that actually
+            // fund it (El Dorado Hills, Sac Metro) sat wherever their ACTIVE pay put
+            // them. Now the button re-values every row as CalPERS pension + the
+            // employer's retiree medical contribution, and the sort, the 55th
+            // percentile and the gap card all follow that total.
+            const retOn = classicAvail && retMode;
+            const RV = {};
+            if (retOn) rows.filter(r => !r.isPercentile).forEach(r => {
+              RV[r.name] = retirementValue(r.name, r.tc_pensionable, { hireYear, memberYear, years: svcYears, agencyYears: yearsOn, age: retAge });
+            });
+            const rvOf  = (r) => (r && RV[r.name]) || null;
+            const retTot = (r) => { const v = rvOf(r); return (v && v.total != null) ? v.total : null; };
+            // Each retirement column gets its own 55th percentile, exactly as every
+            // other column on this tool does - pct55 is the same function the City and
+            // True tabs run on.
+            const retPct = retOn ? (() => {
+              const src = rows.filter(r => !r.isPercentile && !r.highlight).map(r => ({
+                highlight: false,
+                _pension: rvOf(r) ? rvOf(r).pension : null,
+                _medical: (rvOf(r) && rvOf(r).medicalOk) ? rvOf(r).medical : null,
+                _total:   retTot(r),
+              }));
+              return { _pension: pct55(src, "_pension"), _medical: pct55(src, "_medical"), _total: pct55(src, "_total") };
+            })() : null;
+
+            const comps = rows.filter(r => !r.highlight && !r.isPercentile)
+              .sort((a,b) => retOn
+                ? ((retTot(b) ?? -1) - (retTot(a) ?? -1))   // unknown totals fall to the bottom
+                : (b[METRIC] - a[METRIC]));
+            const gap = retOn
+              ? ((retTot(rsv) != null && retPct && retPct._total) ? (retTot(rsv)/retPct._total - 1)*100 : null)
+              : ((rsv && pct && pct[METRIC]) ? (rsv[METRIC]/pct[METRIC] - 1)*100 : null);
             // The other gap, always computed so the stat card can show both side by side.
             const altKey = pensOn ? "tc_monthlyGross" : "tc_pensionable";
             const altGap = (rsv && pct && pct[altKey]) ? (rsv[altKey]/pct[altKey] - 1)*100 : null;
@@ -1820,7 +2157,36 @@ export default function ComparisonTool() {
               return (
                 <tr key={ag} style={{ borderTop:`1px solid ${C.border}`, background: isR ? "rgba(154,118,54,0.07)" : isPct ? "rgba(108,122,84,0.08)" : "transparent" }}>
                   <td style={{ textAlign:"left", padding:"6px 8px", fontWeight: isR||isPct?800:600, color: isR?C.gold:isPct?C.percentile:C.text, whiteSpace:"nowrap", position:"sticky", left:0, background: stickyBg, zIndex:1 }}>{r.shortName}</td>
-                  {EDIT_COLS.map(c=>{
+                  {retOn ? (() => {
+                    // Full retirement view: final comp -> formula -> pension -> retiree
+                    // medical -> total. The editable rank inputs are hidden here because
+                    // this view is about what the retirement is worth, not what is typed.
+                    const v = isPct ? null : rvOf(r);
+                    const cell = (txt, extra) => <td key={extra} style={{ padding:"6px 7px", textAlign:"right", whiteSpace:"nowrap", color: isR?C.gold:isPct?C.percentile:C.text }}>{txt}</td>;
+                    if (isPct) return [
+                      cell("—", "fc"), cell("—", "f"),
+                      cell(retPct && retPct._pension != null ? fmtM(retPct._pension) : "—", "pen"),
+                      cell(retPct && retPct._medical != null ? fmtM(retPct._medical) : "—", "med"),
+                    ];
+                    const unsourced = v && v.medicalUnsourced;
+                    return [
+                      cell(v ? fmtM(v.cappedPensionable) + (v.capped ? " ⌃" : "") : "—", "fc"),
+                      <td key="f" style={{ padding:"6px 7px", textAlign:"right", whiteSpace:"nowrap", fontSize:"10.5px", color:C.textDim }}>{v && v.formula ? v.formula : "—"}</td>,
+                      <td key="pen" style={{ padding:"6px 7px", textAlign:"right", whiteSpace:"nowrap", color: isR?C.gold:C.text }}
+                          title={v && v.benefitCapped ? ("Capped at 90% of final compensation. Uncapped this would be " + (v.benefitPctUncapped*100).toFixed(1) + "%.") : ""}>
+                        {v ? fmtM(v.pension) : "—"}
+                        {v && v.benefitPct != null && (
+                          <span style={{ fontSize:"9.5px", color: v.benefitCapped ? C.danger : C.textDim, fontWeight: v.benefitCapped?800:600, marginLeft:"4px" }}>
+                            {(v.benefitPct*100).toFixed(0)}%{v.benefitCapped ? " cap" : ""}
+                          </span>
+                        )}
+                      </td>,
+                      <td key="med" style={{ padding:"6px 7px", textAlign:"right", whiteSpace:"nowrap", color: unsourced ? C.danger : (isR?C.gold:C.text), fontWeight: unsourced?700:400 }}
+                          title={v ? v.medicalBasis || "" : ""}>
+                        {v && v.medicalOk ? fmtM(v.medical) + (unsourced ? " *" : "") : "not published"}
+                      </td>,
+                    ];
+                  })() : EDIT_COLS.map(c=>{
                     if (isPct) return <td key={c.k} style={{ padding:"4px 5px" }}></td>;
                     const ph = c.rawkey && AGENCY_RAW[ag] && AGENCY_RAW[ag][c.rawkey] ? String(AGENCY_RAW[ag][c.rawkey].v) : (c.k==="base"?"":"—");
                     const v = cellVal(ag, c.k); const filled = v!=="" && v!=null;
@@ -1844,14 +2210,14 @@ export default function ComparisonTool() {
                       </td>
                     );
                   })}
-                  {DISP_COLS.map(c=>{
+                  {!retOn && DISP_COLS.map(c=>{
                     const blank = !isPct && miss.includes(c.k==="tc_ffMedicMonthly"?"base":c.k);
                     const val = isPct ? pct[c.k] : (blank ? null : r[c.k]);
                     // In the pensionable view, strike out whatever does not count toward it.
                     const counts = !pensOn || PENS_SET.has(c.k) || (c.k==="tc_uniforms" && classicOn);
                     return <td key={c.k} style={{ padding:"6px 7px", textAlign:"right", whiteSpace:"nowrap", opacity: counts?1:0.32, textDecoration: counts?"none":"line-through", color: blank?C.textDim:C.textMuted, fontStyle: blank?"italic":"normal" }}>{isPct && val==null ? "—" : fmtD(val)}</td>;
                   })}
-                  <td style={{ padding:"6px 8px", textAlign:"right", fontWeight:800, color: isR?C.gold:isPct?C.percentile:C.text, whiteSpace:"nowrap" }}>{(!dataReady && (isPct || isR)) ? "\u2014" : fmtM(r[METRIC])}</td>
+                  <td style={{ padding:"6px 8px", textAlign:"right", fontWeight:800, color: isR?C.gold:isPct?C.percentile:C.text, whiteSpace:"nowrap" }}>{(!dataReady && (isPct || isR)) ? "\u2014" : retOn ? (isPct ? (retPct && retPct._total != null ? fmtM(retPct._total) : "\u2014") : (retTot(r) != null ? fmtM(retTot(r)) : "\u2014")) : fmtM(r[METRIC])}</td>
                   <td style={{ padding:"6px 8px", textAlign:"center", fontSize:"10px", color: miss.length?C.danger:C.green, fontWeight:700 }}>{isPct?"":(miss.length?miss.length+" blank":"✓")}</td>
                 </tr>
               );
@@ -1861,20 +2227,12 @@ export default function ComparisonTool() {
               <div className="wrap">
                 <div className="sec-head fade">
                   <div className="sec-tag">Private</div>
-                  <div className="sec-title">{rankLabel} — {pensOn ? "Pensionable Income" : "True Total Comp"}{yearsOn!==10 ? " @ "+yearsOn+" yrs" : ""}{classicOn ? " (Classic PERS)" : ""}</div>
+                  <div className="sec-title">{rankLabel} — {retOn ? "Retirement Value" : pensOn ? "Pensionable Income" : "True Total Comp"}{yearsOn!==10 ? " @ "+yearsOn+" yrs" : ""}{classicOn ? " (Classic PERS)" : ""}</div>
                   <div className="sec-sub">Full 55th-percentile comparison for {rankLabel}, every category shown. The seven yellow inputs are rank-specific and are all PRE-FILLED from the MOUs and salary schedules as of 11/10/2026. Medical, dental/vision, LTD, SS/Medicare, PERS, uniforms, holiday, vacation, sick and RHS are inherited from the Verification tab (falling back to the sourced figure) and re-applied to this rank's base. Raises come from the City 55% tab — set them there, not here.</div>
                 </div>
 
                 {classicAvail && (
                   <div className="fade" style={{ display:"flex", alignItems:"center", gap:"12px", flexWrap:"wrap", marginBottom:"14px" }}>
-                    <button onClick={() => setClassicPers(v => !v)} className="chip"
-                      title={classicOn
-                        ? "Currently showing CLASSIC employee PERS rates. Click to return to the PEPRA rates."
-                        : "Switch every agency's EMPLOYEE PERS contribution to the Classic-tier rate: 12% for the comparables, 9% for Roseville."}
-                      style={{ background: classicOn ? C.accent : C.card, color: classicOn ? "#fff" : C.textMuted,
-                               border:`1.5px solid ${classicOn ? C.accent : C.border}`, fontWeight:800, padding:"7px 14px", cursor:"pointer" }}>
-                      {classicOn ? "\u25C9 Classic PERS \u2014 ON" : "\u25CB Show as Classic PERS"}
-                    </button>
                     <button onClick={() => setPensMode(v => !v)} className="chip"
                       title={pensOn ? "Currently comparing PENSIONABLE income. Click to return to total compensation."
                                     : "Compare on pensionable income only: base, paramedic/EMT, education, special assignment, longevity, holiday, and uniform for Classic members."}
@@ -1900,191 +2258,43 @@ export default function ComparisonTool() {
                         {y} yr{y===10 ? " \u00b7 contract" : ""}
                       </button>
                     ))}
+                    <span style={{ width:"1px", height:"22px", background:C.border }} />
+                    <label style={{ fontSize:"11px", fontWeight:700, color:C.gold }}>Hired here&nbsp;
+                      <input type="number" min="1980" max="2030" value={hireYear}
+                        onChange={e => setHireYear(Math.max(1980, Math.min(2030, parseInt(e.target.value||"2026",10))))}
+                        title="The year this person was hired AT THIS AGENCY. Drives the retiree-medical tier and which classic pension tier applies - every agency writes those as \u201chired on/after\u201d."
+                        style={{ width:"64px", marginLeft:"4px", background:C.surface, border:`1.5px solid ${C.gold}`, borderRadius:"4px", color:C.text, fontSize:"12px", fontWeight:700, padding:"4px 6px", fontFamily:"inherit" }} />
+                    </label>
+                    <label style={{ fontSize:"11px", fontWeight:700, color: classicOn ? C.accent : C.percentile }}>CalPERS since&nbsp;
+                      <input type="number" min="1970" max="2030" value={memberYear}
+                        onChange={e => setMemberYear(Math.max(1970, Math.min(2030, parseInt(e.target.value||"2026",10))))}
+                        title="The year this person FIRST entered CalPERS membership anywhere - not necessarily here. Before 2013 = Classic; 2013 or later = PEPRA. Per CalPERS, a pre-2013 member who moves to another CalPERS employer stays Classic unless the break in service was MORE than six months. Set this earlier than the hire year to model a lateral who brought classic status with them."
+                        style={{ width:"64px", marginLeft:"4px", background:C.surface, border:`1.5px solid ${classicOn ? C.accent : C.percentile}`, borderRadius:"4px", color:C.text, fontSize:"12px", fontWeight:700, padding:"4px 6px", fontFamily:"inherit" }} />
+                    </label>
+                    {retMode && (
+                      <label style={{ fontSize:"11px", fontWeight:700, color:C.percentile }}>Service yrs&nbsp;
+                        <input type="number" min="1" max="45" value={svcYears}
+                          onChange={e => setSvcYears(Math.max(1, Math.min(45, parseInt(e.target.value||"10",10))))}
+                          title="CalPERS SERVICE CREDIT at retirement - every year earned anywhere in the system, not just here. This is what the pension multiplies by, and it is independent of the longevity buttons - setting a longevity tier does not change it. A lateral will have more service credit than years at this agency."
+                          style={{ width:"56px", marginLeft:"4px", background:C.surface, border:`1.5px solid ${C.percentile}`, borderRadius:"4px", color:C.text, fontSize:"12px", fontWeight:700, padding:"4px 6px", fontFamily:"inherit" }} />
+                      </label>
+                    )}
+                    <span style={{ fontSize:"11px", fontWeight:800, color: classicOn ? C.accent : C.percentile }}>
+                      {classicOn ? "CLASSIC" : "PEPRA"}
+                    </span>
+                    {retMode && (
+                      <label style={{ fontSize:"11px", fontWeight:700, color:C.gold }}>Retire at&nbsp;
+                        <select value={retAge} onChange={e => setRetAge(parseInt(e.target.value,10))}
+                          style={{ marginLeft:"4px", background:C.surface, border:`1.5px solid ${C.gold}`, borderRadius:"4px", color:C.text, fontSize:"12px", fontWeight:700, padding:"4px 6px", fontFamily:"inherit" }}>
+                          {[50,51,52,53,54,55,56,57,58,59,60].map(a => <option key={a} value={a}>{a}</option>)}
+                        </select>
+                      </label>
+                    )}
                     <span style={{ fontSize:"11.5px", color: classicOn ? C.accent : C.textDim, fontWeight: classicOn?700:400 }}>
                       {classicOn
                         ? `Employee PERS now per-agency from each MOU \u2014 Roseville ${(CLASSIC_PERS["City of Roseville"]*100).toFixed(0)}%`
                         : "Showing PEPRA rates (the contractual basis)"}
                     </span>
-                  </div>
-                )}
-
-                {retMode && classicAvail && (() => {
-                  const rv = {};
-                  comps.concat(rsv ? [rsv] : []).forEach(r => {
-                    rv[r.name] = retirementValue(r.name, r.tc_pensionable, { hireYear, years: yearsOn, age: retAge });
-                  });
-                  const known = Object.keys(rv).filter(n => rv[n].total != null);
-                  const best = known.length ? known.reduce((a, b) => rv[a].total >= rv[b].total ? a : b) : null;
-                  const rsvV = rsv ? rv[rsv.name] : null;
-                  const ordered = [...(rsv ? [rsv] : []), ...comps].filter(Boolean);
-                  const allNotes = [];
-                  ordered.forEach(r => (rv[r.name].notes || []).forEach(n => { if (allNotes.indexOf(n) === -1) allNotes.push(n); }));
-                  return (
-                  <div style={{ marginBottom:"20px", padding:"16px 18px", background:C.card, border:`1.5px solid ${C.gold}`, borderRadius:"10px" }}>
-                    <div style={{ fontSize:"13px", fontWeight:800, color:C.gold, letterSpacing:"0.04em", marginBottom:"4px" }}>
-                      RETIREMENT VALUE &mdash; {rankLabel}
-                    </div>
-                    <div style={{ fontSize:"12px", color:C.textMuted, lineHeight:1.6, marginBottom:"12px" }}>
-                      CalPERS pension plus the employer's retiree medical contribution, as one monthly figure. Pension = benefit factor &times; years of service &times; pensionable pay, capped at the PEPRA limit where it binds. Retiree medical is the employer contribution only, priced at the family tier on 2027 CalPERS Region 1 rates.
-                    </div>
-
-                    <div style={{ display:"flex", gap:"16px", flexWrap:"wrap", alignItems:"center", marginBottom:"14px", paddingBottom:"12px", borderBottom:`1px solid ${C.border}` }}>
-                      <label style={{ fontSize:"11px", fontWeight:700, color:C.textDim }}>Year hired&nbsp;
-                        <input type="number" min="1980" max="2030" value={hireYear}
-                          onChange={e => setHireYear(Math.max(1980, Math.min(2030, parseInt(e.target.value||"2026",10))))}
-                          style={{ width:"68px", marginLeft:"4px", background:C.bg, border:`1.5px solid ${C.border}`, borderRadius:"4px", color:C.text, fontSize:"12px", fontWeight:700, padding:"4px 6px", textAlign:"right", fontFamily:"inherit" }} />
-                      </label>
-                      <label style={{ fontSize:"11px", fontWeight:700, color:C.textDim }}>Retire at age&nbsp;
-                        <select value={retAge} onChange={e => setRetAge(parseInt(e.target.value,10))}
-                          style={{ marginLeft:"4px", background:C.bg, border:`1.5px solid ${C.border}`, borderRadius:"4px", color:C.text, fontSize:"12px", fontWeight:700, padding:"4px 6px", fontFamily:"inherit" }}>
-                          {[50,51,52,53,54,55,56,57,58,59,60].map(a => <option key={a} value={a}>{a}</option>)}
-                        </select>
-                      </label>
-                      <span style={{ fontSize:"11px", color:C.textDim }}>
-                        Years of service follows the <strong style={{color:C.percentile}}>{yearsOn} yr</strong> button above.
-                      </span>
-                    </div>
-
-                    <div style={{ overflowX:"auto" }}>
-                      <table style={{ width:"100%", borderCollapse:"collapse", minWidth:"720px" }}>
-                        <thead><tr>
-                          <th style={{ ...docTh, minWidth:"130px" }}>Agency</th>
-                          <th style={{ ...docTh, textAlign:"left" }}>Formula</th>
-                          <th style={{ ...docTh, textAlign:"right" }}>Factor</th>
-                          <th style={{ ...docTh, textAlign:"right" }}>Pensionable /mo</th>
-                          <th style={{ ...docTh, textAlign:"right" }}>Pension /mo</th>
-                          <th style={{ ...docTh, textAlign:"right" }}>Retiree medical /mo</th>
-                          <th style={{ ...docTh, textAlign:"right" }}>Total /mo</th>
-                        </tr></thead>
-                        <tbody>{ordered.map((r, i) => {
-                          const v = rv[r.name];
-                          const isR = !!r.highlight;
-                          const gap = (rsvV && rsvV.total != null && v.total != null && !isR) ? v.total - rsvV.total : null;
-                          return (
-                            <tr key={i} style={isR ? { background:"rgba(151,118,47,0.13)" } : (r.name === best ? { background:"rgba(79,122,60,0.09)" } : undefined)}>
-                              <td style={{ ...docTd, fontWeight:700, color: isR ? C.gold : C.text }}>
-                                {r.shortName || r.name}
-                                {r.name === best && <span style={{ fontSize:"9px", fontWeight:800, color:C.green, marginLeft:"6px" }}>BEST</span>}
-                              </td>
-                              <td style={{ ...docTd, fontSize:"11.5px", color:C.textMuted }}>{v.formula}<div style={{ fontSize:"10px", color:C.textDim }}>{v.formulaLabel}</div></td>
-                              <td style={{ ...docTd, textAlign:"right" }}>{(v.factor*100).toFixed(2)}%</td>
-                              <td style={{ ...docTd, textAlign:"right", color: v.capped ? C.danger : C.text }}>
-                                {fmtDollar(v.cappedPensionable)}
-                                {v.capped && <div style={{ fontSize:"9px", color:C.danger }}>PEPRA cap</div>}
-                              </td>
-                              <td style={{ ...docTd, textAlign:"right", fontWeight:600 }}>{fmtDollar(v.pension)}</td>
-                              <td style={{ ...docTd, textAlign:"right", fontWeight:600, color: v.medicalOk ? (v.medical > 0 ? C.text : C.danger) : C.textDim }}>
-                                {v.medicalOk ? fmtDollar(v.medical) : "not priceable"}
-                                {v.medicalOk && v.vestPct != null && v.vestPct < 1 && <div style={{ fontSize:"9px", color:C.textDim }}>{Math.round(v.vestPct*100)}% vested</div>}
-                              </td>
-                              <td style={{ ...docTd, textAlign:"right", fontWeight:800, fontSize:"13.5px", color: isR ? C.gold : C.text }}>
-                                {v.total != null ? fmtDollar(v.total) : "\u2014"}
-                                {gap != null && Math.abs(gap) >= 1 && (
-                                  <div style={{ fontSize:"10px", fontWeight:700, color: gap > 0 ? C.green : C.danger }}>
-                                    {gap > 0 ? "+" : "\u2212"}{fmtDollar(Math.abs(gap)).replace("$","$")} vs us
-                                  </div>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}</tbody>
-                      </table>
-                    </div>
-
-                    {rsvV && best && rv[best].total != null && rsvV.total != null && best !== (rsv && rsv.name) && (
-                      <div style={{ marginTop:"12px", padding:"10px 14px", background:"rgba(168,30,30,0.07)", borderLeft:`3px solid ${C.danger}`, borderRadius:"0 4px 4px 0", fontSize:"12.5px", lineHeight:1.6, color:C.text }}>
-                        A {rankLabel.toLowerCase()} hired in {hireYear}, retiring at {retAge} with {yearsOn} years, collects{" "}
-                        <strong>{fmtDollar(rv[best].total - rsvV.total)}/mo more</strong> at {best} than at Roseville &mdash;{" "}
-                        <strong>{fmtDollar((rv[best].total - rsvV.total) * 12)}/yr</strong>.
-                        {Math.abs(rv[best].pension - rsvV.pension) < 1
-                          ? " The pensions are identical; the entire gap is retiree medical."
-                          : " " + fmtDollar(Math.abs(rv[best].pension - rsvV.pension)) + "/mo of that is pension and the rest is retiree medical."}
-                      </div>
-                    )}
-
-                    <div style={{ marginTop:"12px", fontSize:"11px", lineHeight:1.6, color:C.textDim }}>
-                      <div style={{ fontWeight:700, color:C.textMuted, marginBottom:"3px" }}>Retiree medical basis, per agency</div>
-                      {ordered.map((r, i) => (
-                        <div key={i} style={{ margin:"3px 0" }}>
-                          <strong style={{ color: r.highlight ? C.gold : C.textMuted }}>{r.shortName || r.name}</strong>
-                          {" \u2014 "}{rv[r.name].medTierLabel}. {rv[r.name].medicalBasis}
-                        </div>
-                      ))}
-                    </div>
-
-                    {allNotes.length > 0 && (
-                      <div style={{ marginTop:"12px", padding:"10px 14px", background:"rgba(151,114,47,0.08)", borderLeft:`3px solid ${C.gold}`, borderRadius:"0 4px 4px 0" }}>
-                        <div style={{ fontSize:"10.5px", fontWeight:800, letterSpacing:"0.06em", textTransform:"uppercase", color:C.gold, marginBottom:"5px" }}>Caveats in play at these settings</div>
-                        {allNotes.map((n, i) => <div key={i} style={{ fontSize:"11.5px", lineHeight:1.55, color:C.text, margin:"3px 0" }}>&middot; {n}</div>)}
-                      </div>
-                    )}
-
-                    <div style={{ marginTop:"12px", paddingTop:"10px", borderTop:`1px solid ${C.border}`, fontSize:"10.5px", lineHeight:1.55, color:C.textDim }}>
-                      <strong style={{ color:C.textMuted }}>Sources.</strong>{" "}
-                      {RETIRE_SOURCES.join(" ")}{" "}
-                      <strong style={{ color:C.textMuted }}>Not a benefit estimate.</strong> This is a contract comparison. An individual's actual pension depends on their own dates, service credit and final compensation, and CalPERS is the only authority on it.
-                    </div>
-                  </div>
-                  );
-                })()}
-
-                {yearsOn!==10 && (
-                  <div style={{ fontSize:"12px", lineHeight:1.75, color:C.text, marginBottom:"16px", padding:"12px 15px", background:"rgba(108,122,84,0.09)", border:`1.5px solid ${C.percentile}`, borderRadius:"10px" }}>
-                    <div style={{ fontWeight:800, color:C.percentile, marginBottom:"4px" }}>LONGEVITY AT {yearsOn} YEARS &mdash; not the contract comparison</div>
-                    <div>Only the <strong>Longevity</strong> column changes. Every schedule below was read from MOU text on 11/10/2026 except where noted:</div>
-                    <div style={{ marginTop:"7px", display:"grid", gridTemplateColumns:"repeat(auto-fit, minmax(250px,1fr))", gap:"2px 18px" }}>
-                      {rows.filter(r=>!r.isPercentile).map(r=>{
-                        const v = (RANK_LONGEVITY[yearsOn]||{})[r.name];
-                        const unsourced = RANK_LONGEVITY_UNSOURCED.indexOf(r.name)!==-1;
-                        const y10 = ((RANK_INCENTIVES[rank]||{})[r.name]||{}).longevity;
-                        const isFlat = v!==undefined && parseFloat(v) > 50;
-                        const fmtv = (x)=> x===undefined ? "\u2014" : (parseFloat(x)===0 ? "none" : (parseFloat(x)>50 ? "$"+x+"/mo" : x+"%"));
-                        return (
-                          <div key={r.name} style={{ fontSize:"11px", color: unsourced ? C.danger : (r.highlight?C.gold:C.textMuted), fontWeight: (r.highlight||unsourced)?800:400 }}>
-                            <span style={{ display:"inline-block", minWidth:"108px" }}>{r.shortName}</span>
-                            {fmtv(y10)} &rarr; <strong>{fmtv(v)}</strong>{unsourced ? "  (Abram\u2019s figure, not in the MOU)" : ""}
-                          </div>
-                        );
-                      })}
-                    </div>
-                    <div style={{ marginTop:"7px" }}><strong>Vacation and sick accrual are NOT adjusted.</strong> Those also rise with service at most agencies and still carry their Verification-tab values here, so this view understates a senior employee&rsquo;s true total comp at every agency &mdash; unevenly, since accrual schedules differ. Longevity is the only variable moved.</div>
-                    <div style={{ marginTop:"6px", color:C.danger, fontWeight:700 }}>Sacramento Metro&rsquo;s longevity is the one figure here with no document behind it. Art. 50 is unreadable in every published copy of their MOU, so this is Abram&rsquo;s own research. Its 2% at Year 10 does match the Firefighter tab, which supports the rest of the schedule &mdash; but at 25 years Metro&rsquo;s 12% is the richest longevity in the field, so confirm it before relying on it.</div>
-                    <div style={{ marginTop:"6px", color:C.textDim }}>The contractual element is Year 10. MOU Ch.2 Art.I A(3) lists &ldquo;Longevity Pay (Year 10).&rdquo; Switch back to <strong>10 yr &middot; contract</strong> before quoting a 55th-percentile result.</div>
-                  </div>
-                )}
-
-                {pensOn && (
-                  <div style={{ fontSize:"12px", lineHeight:1.75, color:C.text, marginBottom:"16px", padding:"12px 15px", background:"rgba(108,122,84,0.09)", border:`1.5px solid ${C.percentile}`, borderRadius:"10px" }}>
-                    <div style={{ fontWeight:800, color:C.percentile, marginBottom:"4px" }}>PENSIONABLE INCOME ONLY &mdash; not the contract comparison</div>
-                    <div><strong>Counted:</strong> base pay, paramedic/EMT pay, education, special assignment (hazmat, rescue), longevity, holiday pay{classicOn ? ", and uniform allowance" : ""}. <strong>Struck through in the table:</strong> deferred comp, vacation, sick, retiree health, medical, dental/vision, LTD, life, Social Security/Medicare, and the PERS contribution itself.</div>
-                    <div style={{ marginTop:"6px" }}>Classic members run on CCR 571; PEPRA &ldquo;new members&rdquo; run on the separate exclusive list in CCR 571.1, which covers incentive pay for years of service, educational pay, special assignment pay and holiday pay. Among these columns the <strong>only Classic/PEPRA difference is the uniform allowance</strong> &mdash; CalPERS Circular Letter 200-064-17 lists it as not reportable for new members, and Vacaville Sec. 12.1 says so outright. It follows the Classic PERS button, currently <strong>{classicOn ? "ON, so uniform counts" : "OFF, so uniform is excluded"}</strong>.</div>
-                    <div style={{ marginTop:"7px" }}><strong>Other Pay, judged item by item:</strong></div>
-                    <div style={{ marginTop:"2px" }}>
-                      {rows.filter(r=>!r.isPercentile && PENSIONABLE_OTHER_NOTE[r.name]).map(r=>(
-                        <div key={r.name} style={{ fontSize:"11px", color:C.textMuted }}>
-                          <span style={{ display:"inline-block", minWidth:"108px", fontWeight:700 }}>{r.shortName}</span>{PENSIONABLE_OTHER_NOTE[r.name]}
-                        </div>
-                      ))}
-                      <div style={{ fontSize:"11px", color:C.textDim, marginTop:"2px" }}>Every other agency&rsquo;s Other Pay is $0, so there was nothing to judge.</div>
-                    </div>
-                    <div style={{ marginTop:"7px", color:C.danger, fontWeight:700 }}>Holiday counts here, but the PERS deduction elsewhere in this tool is still computed without it. Fixing that would move the locked Verification foundation and the Firefighter headline, so it was deliberately left alone &mdash; the two are inconsistent by choice, not by accident.</div>
-                    <div style={{ marginTop:"6px", color:C.textDim }}>A holiday cash-out counts only if it happens at least annually and is reported in the period earned; cashed out in a final compensation period it becomes excluded final settlement pay (Circular Letter 200-064-17).</div>
-                  </div>
-                )}
-
-                {classicOn && (
-                  <div style={{ fontSize:"12px", lineHeight:1.75, color:C.text, marginBottom:"16px", padding:"12px 15px", background:"rgba(37,99,168,0.07)", border:`1.5px solid ${C.accent}`, borderRadius:"10px" }}>
-                    <div style={{ fontWeight:800, color:C.accent, marginBottom:"4px" }}>CLASSIC PERS VIEW &mdash; not the contract comparison</div>
-                    <div>Each agency&rsquo;s employee PERS contribution is replaced with its <strong>actual Classic-tier rate, read from that agency&rsquo;s MOU</strong> on 11/10/2026. Every other value on the tab is unchanged. The rates are not uniform &mdash; they run from 9% to 12%:</div>
-                    <div style={{ marginTop:"7px", display:"grid", gridTemplateColumns:"repeat(auto-fit, minmax(330px,1fr))", gap:"2px 18px" }}>
-                      {rows.filter(r=>!r.isPercentile).map(r=>(
-                        <div key={r.name} style={{ fontSize:"11px", color: r.highlight?C.gold:C.textMuted, fontWeight: r.highlight?800:400 }}>
-                          <span style={{ display:"inline-block", minWidth:"108px" }}>{r.shortName}</span>{CLASSIC_PERS_SRC[r.name] || "\u2014"}
-                        </div>
-                      ))}
-                    </div>
-                    <div style={{ marginTop:"7px" }}>Each figure is the <strong>total</strong> the employee pays toward CalPERS &mdash; member contribution plus any cost-share toward the employer&rsquo;s share &mdash; because that is the employee&rsquo;s real out-of-pocket. Rocklin&rsquo;s 3% cost-share is <strong>inside</strong> its 12% (Art. 4 Sec. C: &ldquo;for a total of twelve percent&rdquo;), so its separate cityPERS line is dropped in this mode to avoid charging it twice. Under PEPRA those two lines are genuinely separate and both still apply.</div>
-                    <div style={{ marginTop:"6px", color:C.danger, fontWeight:700 }}>The binding methodology is PEPRA. MOU Ch.2 Art.I A(3) names the element &ldquo;Employee PERS Contribution Rates Towards PEPRA.&rdquo; Do not quote a Classic figure as the 55th-percentile result &mdash; switch this off first.</div>
                   </div>
                 )}
 
@@ -2102,7 +2312,7 @@ export default function ComparisonTool() {
                   <div style={{ background: classicOn ? `linear-gradient(180deg, rgba(37,99,168,0.10), ${C.bg})` : `linear-gradient(180deg, rgba(154,118,54,0.10), ${C.bg})`, border:`1px solid ${classicOn ? C.accent : C.gold}`, borderRadius:"12px", padding:"18px 20px" }}>
                     <div style={{ fontSize:"13px", fontWeight:700, color: classicOn ? C.accent : C.gold }}>Roseville {rankLabel} vs 55th{yearsOn!==10 ? " \u00b7 "+yearsOn+"yr" : ""}{classicOn ? " \u00b7 Classic" : ""}</div>
                     <div style={{ fontFamily:"'Inter',system-ui,sans-serif", fontWeight:700, fontSize:"34px", whiteSpace:"nowrap", color: gap==null?C.textDim:gap<-0.005?C.danger:C.green, marginTop:"4px" }}>{gap==null?"—":(gap>=0?"+":"")+gap.toFixed(2)+"%"}</div>
-                    <div style={{ fontSize:"12px", color:C.textMuted, marginTop:"2px" }}>{fmtM(rsv&&rsv[METRIC])}/mo vs {fmtM(pct&&pct[METRIC])}{pensOn ? " pensionable" : " total comp"}</div>
+                    <div style={{ fontSize:"12px", color:C.textMuted, marginTop:"2px" }}>{retOn ? `${fmtM(retTot(rsv))}/mo vs ${retPct && retPct._total != null ? fmtM(retPct._total) : "\u2014"} pension + retiree medical` : `${fmtM(rsv&&rsv[METRIC])}/mo vs ${fmtM(pct&&pct[METRIC])}${pensOn ? " pensionable" : " total comp"}`}</div>
                     {classicAvail && altGap!=null && (
                       <div style={{ marginTop:"8px", paddingTop:"8px", borderTop:`1px solid ${C.border}`, fontSize:"11.5px", color:C.textDim }}>
                         {pensOn ? "On total compensation" : "On pensionable income"}:{" "}
@@ -2125,9 +2335,12 @@ export default function ComparisonTool() {
                     <thead>
                       <tr style={{ color:C.textDim, fontSize:"9px", textTransform:"uppercase", letterSpacing:"0.3px" }}>
                         <th style={{ textAlign:"left", padding:"6px 8px", position:"sticky", left:0, background:C.card, zIndex:2 }}>Agency</th>
-                        {EDIT_COLS.map(c=><th key={c.k} style={{ padding:"6px 5px", color:c.k==="base"?C.accent:C.gold }}>{c.lbl}</th>)}
-                        {DISP_COLS.map(c=><th key={c.k} style={{ padding:"6px 6px" }}>{c.lbl}</th>)}
-                        <th style={{ padding:"6px 8px", color: pensOn ? C.percentile : C.gold }}>{pensOn ? "Pensionable /mo" : "Total /mo"}</th>
+                        {retOn
+                          ? [["fc","Final comp /mo"],["f","Formula"],["pen","CalPERS pension"],["med","Retiree medical"]]
+                              .map(([k,l])=><th key={k} style={{ padding:"6px 6px", color: k==="med" ? C.green : C.percentile }}>{l}</th>)
+                          : EDIT_COLS.map(c=><th key={c.k} style={{ padding:"6px 5px", color:c.k==="base"?C.accent:C.gold }}>{c.lbl}</th>)}
+                        {!retOn && DISP_COLS.map(c=><th key={c.k} style={{ padding:"6px 6px" }}>{c.lbl}</th>)}
+                        <th style={{ padding:"6px 8px", color: retOn ? C.green : pensOn ? C.percentile : C.gold }}>{retOn ? "Total /mo in retirement" : pensOn ? "Pensionable /mo" : "Total /mo"}</th>
                         <th style={{ padding:"6px 8px" }}>Status</th>
                       </tr>
                     </thead>
@@ -2138,6 +2351,14 @@ export default function ComparisonTool() {
                     </tbody>
                   </table>
                 </div>
+                {retOn && (
+                  <div className="fade" style={{ fontSize:"11.5px", color:C.textDim, lineHeight:1.8, marginTop:"12px", padding:"11px 14px", background:"rgba(108,122,84,0.07)", border:`1px solid ${C.percentile}`, borderRadius:"10px" }}>
+                    <div><strong style={{ color:C.percentile }}>Reading this view.</strong> Pension = CalPERS factor &times; years &times; final compensation, for someone hired in {hireYear} retiring at {retAge} with {svcYears} years of CalPERS service credit. Retiree medical is the employer&rsquo;s monthly contribution at that agency for that hire date. Total is the two added together.</div>
+                    <div style={{ marginTop:"5px" }}><strong>&#8963;</strong> = final compensation hit the PEPRA cap, so the pension is figured on the cap, not on actual pay. Most agencies cap out, which is why the pension column is nearly flat and retiree medical is doing all the work in this ranking.</div>
+                    <div style={{ marginTop:"5px", color:C.danger, fontWeight:700 }}>* Rocklin&rsquo;s $1,200 is not sourced. Art. 5 of their 2025&ndash;2028 MOU defers retiree medical for post-7/1/2025 hires to a later negotiation, so they publish no figure for this tier. It is carried here at the pre-7/1/2025 rate on the Local&rsquo;s instruction. Replace it when Rocklin settles.</div>
+                    <div style={{ marginTop:"5px" }}>&ldquo;$0&rdquo; is a real sourced zero &mdash; Roseville Tier 4 (hired on/after 8/15/2015), Folsom (after 5/8/2007), Fairfield and Sacramento City (hired on/after 1/1/2020) vest no employer retiree medical for a {hireYear} hire.</div>
+                  </div>
+                )}
 
                 <div className="fade" style={{ fontSize:"11.5px", color:C.textDim, lineHeight:1.9, marginTop:"14px", padding:"14px 16px", background:C.card, border:`1px solid ${C.border}`, borderRadius:"12px" }}>
                   <div style={{ color:C.textMuted, fontWeight:700, marginBottom:"4px" }}>How this tab works</div>
@@ -2156,6 +2377,179 @@ export default function ComparisonTool() {
                       <div style={{ marginTop:"2px" }}>{o.detail}</div>
                     </div>
                   ))}
+                </div>
+                {/* ---- Toggle detail panels ---------------------------------------------
+                     Classic PERS, Pensionable income, Retirement value and the longevity-
+                     year selector each render an explanation panel. These used to sit
+                     directly under the button row, which pushed the headline box and the
+                     whole comparison table down the page every time a button was clicked.
+                     They now render BELOW the table and its notes, so the number and the
+                     data never move - only this block grows. ---------------------- */}
+                <div style={{ marginTop:"26px" }}>
+                  {retMode && classicAvail && (() => {
+                    const rv = {};
+                    comps.concat(rsv ? [rsv] : []).forEach(r => {
+                      rv[r.name] = retirementValue(r.name, r.tc_pensionable, { hireYear, memberYear, years: svcYears, agencyYears: yearsOn, age: retAge });
+                    });
+                    const known = Object.keys(rv).filter(n => rv[n].total != null);
+                    const best = known.length ? known.reduce((a, b) => rv[a].total >= rv[b].total ? a : b) : null;
+                    const rsvV = rsv ? rv[rsv.name] : null;
+                    const ordered = [...(rsv ? [rsv] : []), ...comps].filter(Boolean);
+                    const allNotes = [];
+                    ordered.forEach(r => (rv[r.name].notes || []).forEach(n => { if (allNotes.indexOf(n) === -1) allNotes.push(n); }));
+                    return (
+                    <div style={{ marginBottom:"20px", padding:"16px 18px", background:C.card, border:`1.5px solid ${C.gold}`, borderRadius:"10px" }}>
+                      <div style={{ fontSize:"13px", fontWeight:800, color:C.gold, letterSpacing:"0.04em", marginBottom:"4px" }}>
+                        RETIREMENT VALUE &mdash; {rankLabel}
+                      </div>
+                      <div style={{ fontSize:"12px", color:C.textMuted, lineHeight:1.6, marginBottom:"12px" }}>
+                        CalPERS pension plus the employer's retiree medical contribution, as one monthly figure. Pension = benefit factor &times; years of service &times; pensionable pay, capped at the PEPRA limit where it binds. Retiree medical is the employer contribution only, priced at the family tier on 2027 CalPERS Region 1 rates.
+                      </div>
+
+
+                      <div style={{ overflowX:"auto" }}>
+                        <table style={{ width:"100%", borderCollapse:"collapse", minWidth:"720px" }}>
+                          <thead><tr>
+                            <th style={{ ...docTh, minWidth:"130px" }}>Agency</th>
+                            <th style={{ ...docTh, textAlign:"left" }}>Formula</th>
+                            <th style={{ ...docTh, textAlign:"right" }}>Factor</th>
+                            <th style={{ ...docTh, textAlign:"right" }}>Pensionable /mo</th>
+                            <th style={{ ...docTh, textAlign:"right" }}>Pension /mo</th>
+                            <th style={{ ...docTh, textAlign:"right" }}>Retiree medical /mo</th>
+                            <th style={{ ...docTh, textAlign:"right" }}>Total /mo</th>
+                          </tr></thead>
+                          <tbody>{ordered.map((r, i) => {
+                            const v = rv[r.name];
+                            const isR = !!r.highlight;
+                            const gap = (rsvV && rsvV.total != null && v.total != null && !isR) ? v.total - rsvV.total : null;
+                            return (
+                              <tr key={i} style={isR ? { background:"rgba(151,118,47,0.13)" } : (r.name === best ? { background:"rgba(79,122,60,0.09)" } : undefined)}>
+                                <td style={{ ...docTd, fontWeight:700, color: isR ? C.gold : C.text }}>
+                                  {r.shortName || r.name}
+                                  {r.name === best && <span style={{ fontSize:"9px", fontWeight:800, color:C.green, marginLeft:"6px" }}>BEST</span>}
+                                </td>
+                                <td style={{ ...docTd, fontSize:"11.5px", color:C.textMuted }}>{v.formula}<div style={{ fontSize:"10px", color:C.textDim }}>{v.formulaLabel}</div></td>
+                                <td style={{ ...docTd, textAlign:"right" }}>{(v.factor*100).toFixed(2)}%</td>
+                                <td style={{ ...docTd, textAlign:"right", color: v.capped ? C.danger : C.text }}>
+                                  {fmtDollar(v.cappedPensionable)}
+                                  {v.capped && <div style={{ fontSize:"9px", color:C.danger }}>PEPRA cap</div>}
+                                </td>
+                                <td style={{ ...docTd, textAlign:"right", fontWeight:600 }}>{fmtDollar(v.pension)}</td>
+                                <td style={{ ...docTd, textAlign:"right", fontWeight:600, color: v.medicalOk ? (v.medical > 0 ? C.text : C.danger) : C.textDim }}>
+                                  {v.medicalOk ? fmtDollar(v.medical) : "not priceable"}
+                                  {v.medicalOk && v.vestPct != null && v.vestPct < 1 && <div style={{ fontSize:"9px", color:C.textDim }}>{Math.round(v.vestPct*100)}% vested</div>}
+                                </td>
+                                <td style={{ ...docTd, textAlign:"right", fontWeight:800, fontSize:"13.5px", color: isR ? C.gold : C.text }}>
+                                  {v.total != null ? fmtDollar(v.total) : "\u2014"}
+                                  {gap != null && Math.abs(gap) >= 1 && (
+                                    <div style={{ fontSize:"10px", fontWeight:700, color: gap > 0 ? C.green : C.danger }}>
+                                      {gap > 0 ? "+" : "\u2212"}{fmtDollar(Math.abs(gap)).replace("$","$")} vs us
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}</tbody>
+                        </table>
+                      </div>
+
+                      {rsvV && best && rv[best].total != null && rsvV.total != null && best !== (rsv && rsv.name) && (
+                        <div style={{ marginTop:"12px", padding:"10px 14px", background:"rgba(168,30,30,0.07)", borderLeft:`3px solid ${C.danger}`, borderRadius:"0 4px 4px 0", fontSize:"12.5px", lineHeight:1.6, color:C.text }}>
+                          A {rankLabel.toLowerCase()} hired in {hireYear}, retiring at {retAge} with {yearsOn} years, collects{" "}
+                          <strong>{fmtDollar(rv[best].total - rsvV.total)}/mo more</strong> at {best} than at Roseville &mdash;{" "}
+                          <strong>{fmtDollar((rv[best].total - rsvV.total) * 12)}/yr</strong>.
+                          {Math.abs(rv[best].pension - rsvV.pension) < 1
+                            ? " The pensions are identical; the entire gap is retiree medical."
+                            : " " + fmtDollar(Math.abs(rv[best].pension - rsvV.pension)) + "/mo of that is pension and the rest is retiree medical."}
+                        </div>
+                      )}
+
+                      <div style={{ marginTop:"12px", fontSize:"11px", lineHeight:1.6, color:C.textDim }}>
+                        <div style={{ fontWeight:700, color:C.textMuted, marginBottom:"3px" }}>Retiree medical basis, per agency</div>
+                        {ordered.map((r, i) => (
+                          <div key={i} style={{ margin:"3px 0" }}>
+                            <strong style={{ color: r.highlight ? C.gold : C.textMuted }}>{r.shortName || r.name}</strong>
+                            {" \u2014 "}{rv[r.name].medTierLabel}. {rv[r.name].medicalBasis}
+                          </div>
+                        ))}
+                      </div>
+
+                      {allNotes.length > 0 && (
+                        <div style={{ marginTop:"12px", padding:"10px 14px", background:"rgba(151,114,47,0.08)", borderLeft:`3px solid ${C.gold}`, borderRadius:"0 4px 4px 0" }}>
+                          <div style={{ fontSize:"10.5px", fontWeight:800, letterSpacing:"0.06em", textTransform:"uppercase", color:C.gold, marginBottom:"5px" }}>Caveats in play at these settings</div>
+                          {allNotes.map((n, i) => <div key={i} style={{ fontSize:"11.5px", lineHeight:1.55, color:C.text, margin:"3px 0" }}>&middot; {n}</div>)}
+                        </div>
+                      )}
+
+                      <div style={{ marginTop:"12px", paddingTop:"10px", borderTop:`1px solid ${C.border}`, fontSize:"10.5px", lineHeight:1.55, color:C.textDim }}>
+                        <strong style={{ color:C.textMuted }}>Sources.</strong>{" "}
+                        {RETIRE_SOURCES.join(" ")}{" "}
+                        <strong style={{ color:C.textMuted }}>Not a benefit estimate.</strong> This is a contract comparison. An individual's actual pension depends on their own dates, service credit and final compensation, and CalPERS is the only authority on it.
+                      </div>
+                    </div>
+                    );
+                  })()}
+
+                  {yearsOn!==10 && (
+                    <div style={{ fontSize:"12px", lineHeight:1.75, color:C.text, marginBottom:"16px", padding:"12px 15px", background:"rgba(108,122,84,0.09)", border:`1.5px solid ${C.percentile}`, borderRadius:"10px" }}>
+                      <div style={{ fontWeight:800, color:C.percentile, marginBottom:"4px" }}>LONGEVITY AT {yearsOn} YEARS &mdash; not the contract comparison</div>
+                      <div>Only the <strong>Longevity</strong> column changes. Every schedule below was read from MOU text on 11/10/2026 except where noted:</div>
+                      <div style={{ marginTop:"7px", display:"grid", gridTemplateColumns:"repeat(auto-fit, minmax(250px,1fr))", gap:"2px 18px" }}>
+                        {rows.filter(r=>!r.isPercentile).map(r=>{
+                          const v = (RANK_LONGEVITY[yearsOn]||{})[r.name];
+                          const unsourced = RANK_LONGEVITY_UNSOURCED.indexOf(r.name)!==-1;
+                          const y10 = ((RANK_INCENTIVES[rank]||{})[r.name]||{}).longevity;
+                          const isFlat = v!==undefined && parseFloat(v) > 50;
+                          const fmtv = (x)=> x===undefined ? "\u2014" : (parseFloat(x)===0 ? "none" : (parseFloat(x)>50 ? "$"+x+"/mo" : x+"%"));
+                          return (
+                            <div key={r.name} style={{ fontSize:"11px", color: unsourced ? C.danger : (r.highlight?C.gold:C.textMuted), fontWeight: (r.highlight||unsourced)?800:400 }}>
+                              <span style={{ display:"inline-block", minWidth:"108px" }}>{r.shortName}</span>
+                              {fmtv(y10)} &rarr; <strong>{fmtv(v)}</strong>{unsourced ? "  (Abram\u2019s figure, not in the MOU)" : ""}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div style={{ marginTop:"7px" }}><strong>Vacation and sick accrual are NOT adjusted.</strong> Those also rise with service at most agencies and still carry their Verification-tab values here, so this view understates a senior employee&rsquo;s true total comp at every agency &mdash; unevenly, since accrual schedules differ. Longevity is the only variable moved.</div>
+                      <div style={{ marginTop:"6px", color:C.danger, fontWeight:700 }}>Sacramento Metro&rsquo;s longevity is the one figure here with no document behind it. Art. 50 is unreadable in every published copy of their MOU, so this is Abram&rsquo;s own research. Its 2% at Year 10 does match the Firefighter tab, which supports the rest of the schedule &mdash; but at 25 years Metro&rsquo;s 12% is the richest longevity in the field, so confirm it before relying on it.</div>
+                      <div style={{ marginTop:"6px", color:C.textDim }}>The contractual element is Year 10. MOU Ch.2 Art.I A(3) lists &ldquo;Longevity Pay (Year 10).&rdquo; Switch back to <strong>10 yr &middot; contract</strong> before quoting a 55th-percentile result.</div>
+                    </div>
+                  )}
+
+                  {pensOn && (
+                    <div style={{ fontSize:"12px", lineHeight:1.75, color:C.text, marginBottom:"16px", padding:"12px 15px", background:"rgba(108,122,84,0.09)", border:`1.5px solid ${C.percentile}`, borderRadius:"10px" }}>
+                      <div style={{ fontWeight:800, color:C.percentile, marginBottom:"4px" }}>PENSIONABLE INCOME ONLY &mdash; not the contract comparison</div>
+                      <div><strong>Counted:</strong> base pay, paramedic/EMT pay, education, special assignment (hazmat, rescue), longevity, holiday pay{classicOn ? ", and uniform allowance" : ""}. <strong>Struck through in the table:</strong> deferred comp, vacation, sick, retiree health, medical, dental/vision, LTD, life, Social Security/Medicare, and the PERS contribution itself.</div>
+                      <div style={{ marginTop:"6px" }}>Classic members run on CCR 571; PEPRA &ldquo;new members&rdquo; run on the separate exclusive list in CCR 571.1, which covers incentive pay for years of service, educational pay, special assignment pay and holiday pay. Among these columns the <strong>only Classic/PEPRA difference is the uniform allowance</strong> &mdash; CalPERS Circular Letter 200-064-17 lists it as not reportable for new members, and Vacaville Sec. 12.1 says so outright. It follows the Classic PERS button, currently <strong>{classicOn ? "ON, so uniform counts" : "OFF, so uniform is excluded"}</strong>.</div>
+                      <div style={{ marginTop:"7px" }}><strong>Other Pay, judged item by item:</strong></div>
+                      <div style={{ marginTop:"2px" }}>
+                        {rows.filter(r=>!r.isPercentile && PENSIONABLE_OTHER_NOTE[r.name]).map(r=>(
+                          <div key={r.name} style={{ fontSize:"11px", color:C.textMuted }}>
+                            <span style={{ display:"inline-block", minWidth:"108px", fontWeight:700 }}>{r.shortName}</span>{PENSIONABLE_OTHER_NOTE[r.name]}
+                          </div>
+                        ))}
+                        <div style={{ fontSize:"11px", color:C.textDim, marginTop:"2px" }}>Every other agency&rsquo;s Other Pay is $0, so there was nothing to judge.</div>
+                      </div>
+                      <div style={{ marginTop:"7px", color:C.danger, fontWeight:700 }}>Holiday counts here, but the PERS deduction elsewhere in this tool is still computed without it. Fixing that would move the locked Verification foundation and the Firefighter headline, so it was deliberately left alone &mdash; the two are inconsistent by choice, not by accident.</div>
+                      <div style={{ marginTop:"6px", color:C.textDim }}>A holiday cash-out counts only if it happens at least annually and is reported in the period earned; cashed out in a final compensation period it becomes excluded final settlement pay (Circular Letter 200-064-17).</div>
+                    </div>
+                  )}
+
+                  {classicOn && (
+                    <div style={{ fontSize:"12px", lineHeight:1.75, color:C.text, marginBottom:"16px", padding:"12px 15px", background:"rgba(37,99,168,0.07)", border:`1.5px solid ${C.accent}`, borderRadius:"10px" }}>
+                      <div style={{ fontWeight:800, color:C.accent, marginBottom:"4px" }}>CLASSIC PERS VIEW &mdash; not the contract comparison</div>
+                      <div>Each agency&rsquo;s employee PERS contribution is replaced with its <strong>actual Classic-tier rate, read from that agency&rsquo;s MOU</strong> on 11/10/2026. Every other value on the tab is unchanged. The rates are not uniform &mdash; they run from 9% to 12%:</div>
+                      <div style={{ marginTop:"7px", display:"grid", gridTemplateColumns:"repeat(auto-fit, minmax(330px,1fr))", gap:"2px 18px" }}>
+                        {rows.filter(r=>!r.isPercentile).map(r=>(
+                          <div key={r.name} style={{ fontSize:"11px", color: r.highlight?C.gold:C.textMuted, fontWeight: r.highlight?800:400 }}>
+                            <span style={{ display:"inline-block", minWidth:"108px" }}>{r.shortName}</span>{CLASSIC_PERS_SRC[r.name] || "\u2014"}
+                          </div>
+                        ))}
+                      </div>
+                      <div style={{ marginTop:"7px" }}>Each figure is the <strong>total</strong> the employee pays toward CalPERS &mdash; member contribution plus any cost-share toward the employer&rsquo;s share &mdash; because that is the employee&rsquo;s real out-of-pocket. Rocklin&rsquo;s 3% cost-share is <strong>inside</strong> its 12% (Art. 4 Sec. C: &ldquo;for a total of twelve percent&rdquo;), so its separate cityPERS line is dropped in this mode to avoid charging it twice. Under PEPRA those two lines are genuinely separate and both still apply.</div>
+                      <div style={{ marginTop:"6px", color:C.danger, fontWeight:700 }}>The binding methodology is PEPRA. MOU Ch.2 Art.I A(3) names the element &ldquo;Employee PERS Contribution Rates Towards PEPRA.&rdquo; Do not quote a Classic figure as the 55th-percentile result &mdash; switch this off first.</div>
+                    </div>
+                  )}
+
                 </div>
               </div>
             </section>
@@ -2207,27 +2601,11 @@ export default function ComparisonTool() {
                   </div>
                 </div>
 
-                {/* Bulk-fill (admin only) */}
-                {admin && (<div style={{ background: "rgba(37,99,168,0.06)", border: `1px solid rgba(37,99,168,0.18)`, borderRadius: "8px", padding: "8px 14px", marginBottom: "10px", display: "flex", alignItems: "center", gap: "14px", flexWrap: "wrap" }}>
-                  <span style={{ fontSize: "11px", color: C.textMuted, fontWeight: "600", whiteSpace: "nowrap" }}>Apply to all editable:</span>
-                  {[["2026", "raise2026"], ["2027", "raise2027"], ["2028", "raise2028"]].map(([year, key]) => (
-                    <div key={year} style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-                      <span style={{ fontSize: "11px", color: C.textDim, whiteSpace: "nowrap" }}>{year}:</span>
-                      <input type="number" step="0.01" min="-20" max="30" value={bulkRaises[key]}
-                        onChange={e => setBulkRaises(prev => ({ ...prev, [key]: e.target.value }))} placeholder="—"
-                        style={{ width: "52px", background: "transparent", border: `1px solid rgba(37,99,168,0.4)`, borderRadius: "4px", color: C.blue, fontSize: "12px", fontWeight: "600", padding: "3px 5px", textAlign: "right", outline: "none", fontFamily: "inherit" }} />
-                      <span style={{ fontSize: "11px", color: C.textDim }}>%</span>
-                    </div>
-                  ))}
-                  <button onClick={applyBulkRaises} className="chip" style={{ background: "rgba(37,99,168,0.18)", border: `1px solid ${C.blue}`, color: C.blue, fontWeight: "700" }}>Apply →</button>
-                  <button onClick={() => setBulkRaises({ raise2026: "", raise2027: "", raise2028: "" })} className="chip" style={{ background: "transparent", border: `1px solid ${C.textDim}`, color: C.textDim }}>↺ Clear</button>
-                  <span style={{ fontSize: "10px", color: C.textDim }}>Blank fields are skipped. Locked cells are never affected.</span>
-                </div>)}
-
                 {/* Callout */}
                 <div style={{ background: "rgba(37,99,168,0.08)", border: `1px solid rgba(37,99,168,0.2)`, borderRadius: "8px", padding: "10px 14px", marginBottom: "16px", fontSize: "12px", color: C.textMuted }}>
-                  🔒 <strong style={{ color: C.textMuted }}>Locked contracts</strong> shown read-only (🔒): 2026 for Roseville, Vacaville, Cosumnes, El Dorado Hills, Folsom &amp; Rocklin; 2027 for Roseville (0%), Folsom &amp; Rocklin. &nbsp;✏️ <strong style={{ color: C.blue }}>Editable</strong>: unsettled 2026/2027 raises, all 2028 scenario raises, El Dorado Hills 2026–28, and Roseville's Operational Incentive % (to model removing Hazmat/Rescue).
+                  🔒 <strong style={{ color: C.green }}>Green + 🔒 = settled contract</strong>, shown read-only: 2026 for Roseville, Vacaville, Cosumnes, El Dorado Hills, Folsom, Rocklin &amp; Sacramento City; 2027 for Roseville (0%), El Dorado Hills (3%), Folsom (2.5%), Rocklin (2%), West Sacramento (4.52%) &amp; Lodi (3%); 2028 for El Dorado Hills (4%), Rocklin (1%) &amp; Lodi (3%). &nbsp;✏️ <strong style={{ color: C.blue }}>Editable</strong>: unsettled 2026/2027 raises, the remaining 2028 scenario raises, Roseville's 2028 LMA raise, and Roseville's Operational Incentive % (to model removing Hazmat/Rescue). &nbsp;Comparison agencies' 2028 raises are excluded from every calculation — survey date 9/1/2027.
                   {hasCustomRaises && <span style={{ color: C.danger }}> · Values modified — use ↺ Reset to restore.</span>}
+                  {cosOpebChip}
                 </div>
 
                 {pending.length > 0 && (
@@ -2284,7 +2662,7 @@ export default function ComparisonTool() {
                           return (
                             <tr key={agency.name} style={{ background: rowBg, opacity: (!agency.highlight && !isPerc && !agenciesOn.has(agency.name)) ? 0.42 : 1 }}>
                               <td style={{ ...tdBase, position: "sticky", left: 0, zIndex: 1, background: agency.highlight ? "rgba(154,118,54,0.12)" : isPerc ? "rgba(85,103,140,0.12)" : rowBg, borderRight: `2px solid ${C.border}`, fontWeight: agency.highlight || isPerc ? "700" : "400", color: agency.highlight ? C.gold : isPerc ? C.percentile : C.text, fontSize: "12px" }}>
-                                {admin && !agency.highlight && !isPerc && <input type="checkbox" checked={agenciesOn.has(agency.name)} onChange={() => toggleAgency(agency.name)} title={agenciesOn.has(agency.name) ? "Included — uncheck to drop from the 55th percentile" : "Excluded — check to include"} style={{ marginRight: "7px", cursor: "pointer", verticalAlign: "middle", accentColor: C.accent }} />}{agency.highlight ? "⭐ " : isPerc ? "◆ " : ""}{nameLink(agency.name)}
+                                {admin && !agency.highlight && !isPerc && <input type="checkbox" checked={agenciesOn.has(agency.name)} onChange={() => toggleAgency(agency.name)} title={agenciesOn.has(agency.name) ? "Included — uncheck to drop from the 55th percentile" : (OFF_BY_DEFAULT.has(agency.name) ? "Off by default — on the MOU Appendix B list but has unsourced fields (see the row notes). Check to include anyway." : "Excluded — check to include")} style={{ marginRight: "7px", cursor: "pointer", verticalAlign: "middle", accentColor: C.accent }} />}{agency.highlight ? "⭐ " : isPerc ? "◆ " : ""}{nameLink(agency.name)}
                                 {AGENCY_NOTES[agency.name]?.agency && <NoteIcon onOpen={openNote} label={`${agency.name} — Notes`} text={AGENCY_NOTES[agency.name].agency} />}
                                 {agency.highlight && <div style={{ fontSize: "10px", color: C.textDim, fontWeight: "400" }}>baseline</div>}
                                 {isPerc && <div style={{ fontSize: "10px", color: C.textDim, fontWeight: "400" }}>reference target</div>}
@@ -2294,7 +2672,7 @@ export default function ComparisonTool() {
                                 const val = agency[col.key];
                                 const prev = ci > 0 ? visibleCols[ci - 1].group : null;
                                 const isRaiseCol = RAISE_KEYS.has(col.key);
-                                const agencyInput = AGENCY_INPUTS.find(a => a.name === agency.name);
+                                const agencyInput = inputsFor(agency.name);
                                 const isLocked2026 = col.key === 'raise2026' && agencyInput?.locked2026;
                                 const isLocked2027 = col.key === 'raise2027' && agencyInput?.locked2027;
                                 // Contested raise: counted by default but flagged red, with the reason in the note.
@@ -2311,7 +2689,7 @@ export default function ComparisonTool() {
                                   <td key={col.key} style={{ ...tdBase, borderLeft: col.group !== prev ? `2px solid ${C.border}` : `1px solid rgba(140,152,166,0.4)`, color: isRaiseCol ? (raiseFlag ? C.danger : agency.highlight ? C.gold : isPerc ? C.percentile : C.text) : cellColor(col.key, val, agency), fontWeight: isRaiseCol ? "700" : (agency.highlight || isPerc ? "600" : "400"), textAlign: "right", padding: (canEdit || isRsvOperational || isRsvLongevity) ? "5px 10px" : tdBase.padding }}>
                                     <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", maxWidth: "100%" }}>
                                     {isLocked ? (
-                                      <span style={{ color: agency.highlight ? C.gold : C.text, fontSize: "12px", fontWeight: "700" }}>
+                                      <span style={{ color: C.green, fontSize: "12px", fontWeight: "700" }}>
                                         {isLocked2026 ? (agencyInput.raise2026Display ?? 0).toFixed(2) : isLocked2027 ? (agencyInput.raise2027Display ?? 0).toFixed(2) : (agencyInput.raise2028Display ?? 0).toFixed(2)}% 🔒
                                       </span>
                                     ) : isRsvOperational ? (
@@ -2345,22 +2723,20 @@ export default function ComparisonTool() {
                     </table>
                   </div>
                     {admin && (<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap", padding: "10px 14px", borderTop: `1px solid ${C.border}`, background: C.surface, fontSize: "12px", color: C.textMuted }}>
-                      <span>{allAgenciesOn ? "All comparison cities included in the 55th percentile." : `${agenciesOn.size} of ${COMPARABLE_NAMES.length} comparison cities included — percentile recalculated.`}</span>
-                      <button onClick={resetAgencies} disabled={allAgenciesOn} className="chip" style={{ cursor: allAgenciesOn ? "default" : "pointer", opacity: allAgenciesOn ? 0.45 : 1, background: allAgenciesOn ? "transparent" : "rgba(73,89,45,0.12)", color: allAgenciesOn ? C.textDim : C.accent, border: `1px solid ${allAgenciesOn ? C.border : C.accent}` }}>↺ Reset all cities on</button>
+                      <span>{allAgenciesOn ? `Default set: ${DEFAULT_SET.length} of ${comparableNames.length} comparison cities in the 55th percentile. ${DEFAULT_OFF_NAMES.length} off pending flagged data (West Sacramento, Lodi, Davis) — check a box to include one.` : `${agenciesOn.size} of ${comparableNames.length} comparison cities included — percentile recalculated.`}</span>
+                      <button onClick={resetAgencies} disabled={allAgenciesOn} className="chip" style={{ cursor: allAgenciesOn ? "default" : "pointer", opacity: allAgenciesOn ? 0.45 : 1, background: allAgenciesOn ? "transparent" : "rgba(73,89,45,0.12)", color: allAgenciesOn ? C.textDim : C.accent, border: `1px solid ${allAgenciesOn ? C.border : C.accent}` }}>↺ Reset cities to default</button><button onClick={() => openCustom(null)} className="chip" style={{ cursor: "pointer", background: "rgba(43,108,176,0.12)", color: C.blue, border: `1px solid ${C.blue}` }}>+ Add department</button>{customAgencies.map((c, i) => (<button key={c.name + i} onClick={() => openCustom(i)} className="chip" title="Edit or remove this department" style={{ cursor: "pointer", background: "transparent", color: C.textMuted, border: `1px dashed ${C.border}` }}>✎ {c.shortName || c.name}</button>))}
                     </div>)}
                 </div>
 
                 <div className="fade" style={{ margin: "14px 0 0", maxWidth: "320px" }}>
                   <div style={{ fontSize: "9px", color: C.textDim, textTransform: "uppercase", letterSpacing: "1px", marginBottom: "4px" }}>Raise still needed to hit 55th %ile</div>
                   <div style={{ display: "flex", gap: "8px" }}>
-                    {!persMode && (
                     <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", background: `linear-gradient(180deg, ${C.card}, ${C.bg})`, border: `1px solid ${C.border}`, borderRadius: "8px", padding: "7px 10px" }}>
                       <div style={{ fontSize: "9px", fontWeight: 700, color: C.text, textTransform: "uppercase", letterSpacing: "0.5px", lineHeight: 1.1 }}>City's LMA</div>
                       <div style={{ fontFamily: "'Inter',system-ui,sans-serif", fontWeight: 700, fontSize: "17px", whiteSpace: "nowrap", color: neededRaisePct?.delta == null ? C.textDim : neededRaisePct.delta > 0.005 ? C.danger : C.green }}>{raiseLabel(neededRaisePct?.delta)}</div>
                     </div>
-                    )}
                     <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", background: `linear-gradient(180deg, rgba(154,118,54,0.10), ${C.bg})`, border: `1px solid ${C.gold}`, borderRadius: "8px", padding: "7px 10px" }}>
-                      <div style={{ fontSize: "9px", fontWeight: 700, color: C.gold, textTransform: "uppercase", letterSpacing: "0.5px", lineHeight: 1.1 }}>{persMode ? "PERSable" : "True Comp"}</div>
+                      <div style={{ fontSize: "9px", fontWeight: 700, color: C.gold, textTransform: "uppercase", letterSpacing: "0.5px", lineHeight: 1.1 }}>True Comp</div>
                       <div style={{ fontFamily: "'Inter',system-ui,sans-serif", fontWeight: 700, fontSize: "17px", whiteSpace: "nowrap", color: trueRaiseNeeded?.pct == null ? C.textDim : trueRaiseNeeded.pct > 0.005 ? C.danger : C.green }}>{raiseLabel(trueRaiseNeeded?.pct)}</div>
                     </div>
                   </div>
@@ -2422,6 +2798,45 @@ export default function ComparisonTool() {
       </div>
 
       {/* Source-note popover */}
+      {customOpen && (
+        <>
+          <div onClick={() => setCustomOpen(null)} style={{ position: "fixed", inset: 0, zIndex: 60, background: "rgba(0,0,0,0.5)" }} />
+          <div role="dialog" aria-label="Add department" style={{ position: "fixed", zIndex: 61, top: "3vh", left: "50%", transform: "translateX(-50%)", width: "min(780px, 95vw)", maxHeight: "93vh", overflowY: "auto", background: C.card, border: `1px solid ${C.border}`, borderRadius: "10px", padding: "16px 18px", boxShadow: "0 18px 50px rgba(0,0,0,0.55)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
+              <strong style={{ fontSize: "14px", color: C.text }}>{customOpen.idx == null ? "Add department" : `Edit ${customOpen.v.shortName || customOpen.v.name || "department"}`}</strong>
+              <button onClick={() => setCustomOpen(null)} aria-label="close" style={{ cursor: "pointer", color: C.textDim, fontSize: "16px", lineHeight: 1, border: "none", background: "none" }}>&#10005;</button>
+            </div>
+            <div style={{ fontSize: "11px", color: C.textDim, marginBottom: "14px", lineHeight: 1.55 }}>
+              Runs through the same elements, the same 55th-percentile maths and the same include/exclude checkbox as every built-in agency &mdash; no special cases. It starts <strong style={{ color: C.text }}>unchecked</strong>, so nothing moves until you tick the box. Saved in this browser only: it is not in the deployed source and will not follow you to another device or survive clearing site data.
+            </div>
+            {CUSTOM_SPEC.map(g => (
+              <div key={g.group} style={{ marginBottom: "15px" }}>
+                <div style={{ fontSize: "10px", fontWeight: 700, color: C.accent, textTransform: "uppercase", letterSpacing: "0.05em" }}>{g.group}</div>
+                {g.note && <div style={{ fontSize: "10px", color: C.textDim, margin: "2px 0 6px" }}>{g.note}</div>}
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(235px, 1fr))", gap: "8px", marginTop: g.note ? 0 : "6px" }}>
+                  {g.fields.map(f => (
+                    <label key={f.k} style={{ display: "flex", flexDirection: "column", gap: "3px", fontSize: "11px", color: C.textMuted }}>
+                      <span>{f.label}{f.req && <span style={{ color: C.danger }}> *</span>}</span>
+                      <input
+                        value={customOpen.v[f.k] === undefined ? "" : customOpen.v[f.k]}
+                        placeholder={f.ph || (f.def != null ? String(f.def) : "0")}
+                        inputMode={f.type === "num" ? "decimal" : undefined}
+                        onChange={e => { const val = e.target.value; setCustomOpen(o => ({ ...o, v: { ...o.v, [f.k]: val } })); }}
+                        style={{ background: C.surface, border: `1px solid ${C.border}`, borderRadius: "5px", color: C.text, fontSize: "12px", padding: "5px 7px", outline: "none", fontFamily: "inherit" }} />
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ))}
+            {customErr && <div style={{ color: C.danger, fontSize: "11px", marginBottom: "8px" }}>{customErr}</div>}
+            <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end", alignItems: "center", borderTop: `1px solid ${C.border}`, paddingTop: "11px" }}>
+              {customOpen.idx != null && <button onClick={() => deleteCustom(customOpen.idx)} className="chip" style={{ cursor: "pointer", color: C.danger, border: `1px solid ${C.danger}`, background: "transparent", marginRight: "auto" }}>Remove from sheet</button>}
+              <button onClick={() => setCustomOpen(null)} className="chip" style={{ cursor: "pointer", color: C.textDim, border: `1px solid ${C.border}`, background: "transparent" }}>Cancel</button>
+              <button onClick={saveCustom} className="chip" style={{ cursor: "pointer", color: "#fff", border: `1px solid ${C.accent}`, background: C.accent, fontWeight: 600 }}>{customOpen.idx == null ? "Add to sheet" : "Save changes"}</button>
+            </div>
+          </div>
+        </>
+      )}
       {note && (
         <>
           <div onClick={() => setNote(null)} style={{ position: "fixed", inset: 0, zIndex: 40, background: "transparent" }} />
