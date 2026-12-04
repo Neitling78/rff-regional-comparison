@@ -1,0 +1,206 @@
+// paystubParser.js — reads the City of Roseville "Statement of Earnings, Deductions and
+// City Contributions" layout from rows of text cells, and turns it into a summary.
+//
+// Built and checked against ten real stubs (one Fire Engineer, Classic PERS,
+// July–Dec 2026) supplied with the member's consent. Those stubs are NOT in this repo
+// and must never be added to it.
+//
+// What is read straight off the stub is reported as fact. What is worked out from it
+// (PERS-reportable pay, incentive percentages) is labelled "derived" in the UI, along
+// with how it was derived.
+
+export function money(s) {
+  if (s == null) return null;
+  let t = String(s).replace(/\s+/g, "");
+  if (!/^\(?-?\$?-?\(?[\d,]*\.?\d+\)?-?$/.test(t)) return null;
+  const neg = t.includes("-") || /^\(.*\)$/.test(t);
+  const n = parseFloat(t.replace(/[^\d.]/g, ""));
+  return isNaN(n) ? null : (neg ? -n : n);
+}
+const round2 = n => Math.round(n * 100) / 100;
+const close = (a, b, tol = 0.02) => Math.abs(a - b) <= tol;
+
+const SECTION_HEADERS = [
+  [/^Hours Paid$/i, "hours"],
+  [/^Leave Balances$/i, "leave"],
+  [/^Gross Earnings and Imputed Earnings$/i, "earn"],
+  [/^Pretax Deductions$/i, "pretax"],
+  [/^Employee Tax Deductions$/i, "tax"],
+  [/^Involuntary and Voluntary Deductions$/i, "vol"],
+  [/^Miscellaneous Information$/i, "misc"],
+  [/^City Contributions$/i, "city"],
+  [/^Summary$/i, "summary"],
+  [/^Check\/Deposit #$/i, "deposits"],
+];
+const IGNORE = /^(Statement of Earnings,|Deductions and City|Contributions|Page: \d+ of \d+)$/i;
+
+export function isRosevilleStub(rows) {
+  const text = rows.slice(0, 12).map(r => r.cells.join(" ")).join(" ");
+  return /Statement of Earnings/i.test(text) && rows.some(r => r.cells[0] === "Hours Paid");
+}
+
+export function parseStub(rows) {
+  const s = { info: {}, deposits: [], hours: [], leave: [], earn: [], pretax: [], tax: [], vol: [], misc: [], city: [], summary: {} };
+  let section = null, pendingHeader = null;
+  for (const r of rows) {
+    const c = r.cells.filter(x => !IGNORE.test(x));
+    if (!c.length) continue;
+    const head = SECTION_HEADERS.find(([re]) => re.test(c[0]));
+    // A header row has no money in it ("Pretax Deductions | Current | Year to Date").
+    // The same words reappear as money lines inside Summary, so check for that.
+    if (head && !c.slice(1).some(x => money(x) !== null)) { section = head[1]; continue; }
+    if (c[0] === "Employee Name" || c[0] === "Employee Address" || c[0] === "Period Start Date") { pendingHeader = c[0]; section = null; continue; }
+    if (pendingHeader === "Employee Name") { s.info.name = c[0]; s.info.personNumber = c[1]; s.info.jobTitle = c[2]; pendingHeader = null; continue; }
+    if (pendingHeader === "Employee Address") { s.info.department = c.length >= 3 ? c[1] : undefined; pendingHeader = c.length >= 3 ? "addr2" : null; continue; }
+    if (pendingHeader === "addr2") { pendingHeader = null; continue; }
+    if (pendingHeader === "Period Start Date") {
+      s.info.periodStart = c[0]; s.info.periodEnd = c[1]; s.info.checkDate = c[2]; s.info.hourlyRate = money(c[3]);
+      pendingHeader = null; continue;
+    }
+    if (!section) continue;
+    if (section === "deposits") {
+      if (c.length >= 4) s.deposits.push({ bank: c[1], account: c[2], amount: money(c[c.length - 1]) });
+    } else if (section === "hours") {
+      if (c.length >= 5) s.hours.push({ name: c[0], hours: money(c[1]), rate: money(c[2]), mult: money(c[3]), amount: money(c[4]) });
+    } else if (section === "leave") {
+      if (c.length >= 2) s.leave.push({ name: c[0], hours: money(c[1]) });
+    } else if (section === "summary") {
+      if (c.length >= 3) s.summary[c[0]] = { cur: money(c[1]), ytd: money(c[2]) };
+    } else if (c.length >= 3) {
+      s[section].push({ name: c[0], cur: money(c[1]), ytd: money(c[2]) });
+    }
+  }
+  return s;
+}
+
+// ── classification of earnings lines ────────────────────────────────────────
+// Order matters: first match wins.
+export const CATS = [
+  { k: "imputed",  label: "Imputed (not cash)",               re: /Life Insurance over 50K|Medicare Employer Wages/i },
+  { k: "flsa64",   label: "FLSA over 64 hours",               re: /FLSA Over 64/i },
+  { k: "flsaInc",  label: "FLSA overtime (incentive rate)",   re: /^FLSA Overtime/i },
+  { k: "ot",       label: "Overtime",                         re: /^Overtime/i },
+  { k: "base",     label: "Regular pay",                      re: /^Regular/i },
+  { k: "leave",    label: "Leave used (paid)",                re: /Used\b/i },
+  { k: "wc",       label: "Workers' comp (4850) pay",         re: /Workers Comp/i },
+  { k: "holiday",  label: "Holiday pay",                      re: /Holiday/i },
+  { k: "payoff",   label: "Payoffs / cash-outs",              re: /Payoff|Cash ?out/i },
+  { k: "incent",   label: "Incentives & special pay",         re: /Educ|Edu |Engineer|Captain|Haz ?Mat|Longevity|Paramedic|Medic|Rescue|Task Force|Cert\b|Perc\b|Bilingual|Admin Pay|Specialty/i },
+  { k: "allow",    label: "Cafeteria, flex & allowances",     re: /Cafeteria|Flex|Uniform|Allowance/i },
+  { k: "other",    label: "Other",                            re: /./ },
+];
+export const catOf = name => CATS.find(c => c.re.test(name)).k;
+
+// Lines the ten test stubs show CalPERS counting as Classic special compensation:
+// the employee "PERS Special Comp Classic" deduction = 9% of exactly these lines.
+const SPECIAL_COMP_RE = /Educ|Engineer 5 Perc$|Haz Mat Response Team Cert|Longevity$|Paramedic License .* Cert|Rescue Task Force Cert|Holiday Buy Up|Uniform Allowance|FLSA Over 64/i;
+const CLASSIC_MEMBER_RATE = 0.09; // verified on all ten test stubs: PERS Normal Wages Classic = 9.00% of Regular + leave used
+
+export function analyze(s) {
+  const issues = [];
+  const cur = s.earn.filter(e => e.cur);
+  const byCat = {};
+  for (const e of s.earn) {
+    const k = catOf(e.name);
+    (byCat[k] ||= { cur: 0, ytd: 0, lines: [] });
+    byCat[k].cur += e.cur || 0; byCat[k].ytd += e.ytd || 0; byCat[k].lines.push(e);
+  }
+  const sum = (arr, f = "cur") => round2(arr.reduce((a, x) => a + (x[f] || 0), 0));
+  const S = n => s.summary[n] || { cur: null, ytd: null };
+
+  // ── hours ──
+  const hoursBy = re => s.hours.filter(h => re.test(h.name));
+  const H = re => round2(hoursBy(re).reduce((a, h) => a + (h.hours || 0), 0));
+  const hours = {
+    regular: H(/^Regular/i),
+    ot: H(/^Overtime 1/i),
+    flsa64: H(/FLSA over 64/i),
+    flsaInc: H(/^FLSA Overtime/i),
+    leaveUsed: hoursBy(/Used\b/i).map(h => ({ name: h.name, hours: h.hours, amount: h.amount })),
+    other: s.hours.filter(h => !/^Regular|^Overtime|FLSA|Used\b/i.test(h.name)),
+  };
+  hours.leaveTotal = round2(hours.leaveUsed.reduce((a, h) => a + h.hours, 0));
+  hours.paidStraight = round2(hours.regular + hours.leaveTotal);
+
+  // ── math checks on each hours line ──
+  for (const h of s.hours) {
+    if ([h.hours, h.rate, h.mult, h.amount].some(v => v == null)) continue;
+    const want = round2(h.hours * h.rate * h.mult);
+    if (!close(want, h.amount)) issues.push(`${h.name}: ${h.hours} hrs × ${h.rate} × ${h.mult} = $${want.toFixed(2)}, but the stub pays $${h.amount.toFixed(2)}.`);
+  }
+
+  // ── totals check ──
+  const lineTotal = sum(s.earn);
+  const gross = S("Gross Earnings").cur, imputed = S("Imputed Earnings").cur, net = S("Net Payment").cur;
+  const pretax = S("Pretax Deductions").cur, taxes = S("Employee Tax Deductions").cur, vol = S("Voluntary Deductions").cur;
+  const cash = gross != null && imputed != null ? round2(gross - imputed) : null;
+  if (gross != null && !close(lineTotal, gross)) issues.push(`Earnings lines add up to $${lineTotal.toFixed(2)}, but the stub's Gross Earnings is $${gross.toFixed(2)}.`);
+  if ([gross, imputed, pretax, taxes, vol, net].every(v => v != null)) {
+    const want = round2(gross - imputed - pretax - taxes - vol);
+    if (!close(want, net)) issues.push(`Gross minus imputed minus deductions = $${want.toFixed(2)}, but Net Payment is $${net.toFixed(2)}.`);
+  }
+  const depTotal = sum(s.deposits, "amount");
+  if (s.deposits.length && net != null && !close(depTotal, net)) issues.push(`Deposits add up to $${depTotal.toFixed(2)}, but Net Payment is $${net.toFixed(2)}.`);
+  const imputedLines = sum(byCat.imputed ? byCat.imputed.lines : []);
+  if (imputed != null && !close(imputedLines, imputed)) issues.push(`Imputed lines found add up to $${imputedLines.toFixed(2)}; the stub says $${imputed.toFixed(2)}.`);
+
+  // ── incentives as % of straight-time pay ──
+  const straightPay = round2(s.hours.filter(h => /^Regular|Used\b/i.test(h.name)).reduce((a, h) => a + (h.amount || 0), 0));
+  const incentives = (byCat.incent ? byCat.incent.lines : []).filter(e => e.cur).map(e => ({
+    name: e.name, cur: e.cur, ytd: e.ytd, pct: straightPay ? e.cur / straightPay * 100 : null,
+  }));
+
+  // ── PERS ──
+  const pers = {};
+  const normal = s.pretax.find(d => /^PERS Normal Wages/i.test(d.name));
+  const special = s.pretax.find(d => /^PERS Special Comp/i.test(d.name));
+  const employer = s.city.filter(d => /Employer PERS/i.test(d.name));
+  pers.plan = normal ? (/Classic/i.test(normal.name) ? "Classic" : /PEPRA/i.test(normal.name) ? "PEPRA" : "Unknown") : null;
+  pers.normalContrib = normal ? normal.cur : null;
+  pers.specialContrib = special ? special.cur : null;
+  pers.normalContribYtd = normal ? normal.ytd : null;
+  pers.specialContribYtd = special ? special.ytd : null;
+  pers.employerContrib = employer.length ? sum(employer) : null;
+  pers.employerContribYtd = employer.length ? sum(employer, "ytd") : null;
+  pers.survivor = (s.vol.find(d => /PERS Survivor/i.test(d.name)) || {}).cur ?? null;
+  if (pers.plan === "Classic") {
+    pers.rate = CLASSIC_MEMBER_RATE;
+    pers.normalReportable = normal ? round2(normal.cur / pers.rate) : null;
+    pers.specialReportable = special ? round2(special.cur / pers.rate) : null;
+    pers.normalReportableYtd = normal ? round2(normal.ytd / pers.rate) : null;
+    pers.specialReportableYtd = special ? round2(special.ytd / pers.rate) : null;
+    // Cross-check against the earnings lines the test stubs show CalPERS counting.
+    pers.normalLines = straightPay;
+    pers.specialLines = sum(s.earn.filter(e => SPECIAL_COMP_RE.test(e.name) && !/Tax Exempt/i.test(e.name)));
+    pers.normalMatches = pers.normalReportable != null && close(pers.normalReportable, pers.normalLines, 0.6);
+    pers.specialMatches = pers.specialReportable != null && close(pers.specialReportable, pers.specialLines, 0.6);
+  }
+
+  // ── deductions grouped ──
+  const deductions = {
+    pretax: s.pretax.filter(d => d.cur || d.ytd), tax: s.tax.filter(d => d.cur || d.ytd),
+    vol: s.vol.filter(d => d.cur || d.ytd), city: s.city.filter(d => d.cur || d.ytd),
+  };
+  const ded = re => sum([...s.pretax, ...s.vol].filter(d => re.test(d.name)));
+  const keyDeds = {
+    deferredComp: ded(/Deferred Comp/i), medical: ded(/^Medical|Dental|Vision|FSA/i),
+    dues: ded(/Union Dues/i), disability: ded(/Disability/i),
+  };
+
+  return {
+    info: s.info, deposits: s.deposits, leaveBalances: s.leave, hours, hoursLines: s.hours, issues,
+    gross, cash, imputed, net, pretax, taxes, vol,
+    ytd: { gross: S("Gross Earnings").ytd, imputed: S("Imputed Earnings").ytd, net: S("Net Payment").ytd,
+           pretax: S("Pretax Deductions").ytd, taxes: S("Employee Tax Deductions").ytd, vol: S("Voluntary Deductions").ytd,
+           fedTaxable: S("Federal Taxable Wages").ytd },
+    fedTaxable: S("Federal Taxable Wages").cur, stateTaxable: S("State Taxable Wages").cur,
+    byCat, straightPay, incentives, pers, deductions, keyDeds,
+    flsaLines: s.hours.filter(h => /FLSA/i.test(h.name)),
+  };
+}
+
+// MM/DD/YYYY → sortable YYYY-MM-DD
+export function isoDate(mdy) {
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(mdy || "");
+  return m ? `${m[3]}-${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}` : (mdy || "");
+}
