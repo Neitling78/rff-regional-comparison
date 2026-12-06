@@ -522,7 +522,11 @@ function computeTrue(a, o, edit){
   const hourly=B*12/a.hrs;
   const E=medicMonthly(a,B), Ehr=E*12/a.hrs;
   const ind=resolve(a.ed,B);
-  const specialNative=resolve(a.special,B);
+  // True-comp only: hazmat/rescue counts for Roseville and for the two agencies whose
+  // programs are broadly available (Sac Metro, Sac City). Every other comparable scores 0 —
+  // Vacaville is a single HazMat Program Leader slot, Folsom a $100-200/mo program incentive,
+  // Fairfield a voluntary county team. Abram's call, 2026-12-06. computeCity is unaffected.
+  const specialNative=(a.highlight||LMA_SPECIAL_COMPS.includes(a.name))?resolve(a.special,B):0;
   const special=(edit&&edit.specialPct!==undefined&&edit.specialPct!==null)?B*edit.specialPct:specialNative;
   const lonNative=resolve(a.longev,B);
   const lon=(edit&&edit.longevityPct!==undefined&&edit.longevityPct!==null)?B*edit.longevityPct:lonNative;
