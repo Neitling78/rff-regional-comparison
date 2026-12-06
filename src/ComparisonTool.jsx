@@ -1263,7 +1263,7 @@ export default function ComparisonTool() {
 
                   <div className="foot fade">
                     <strong style={{ color: C.textMuted }}>Notes:</strong><br />
-                    &middot; True Total Comp adds the value of holiday pay, vacation, and sick leave to the City-method comparison. Per-agency accrual hours and formulas from the source study.<br />
+                    &middot; True Total Comp adds the value of holiday pay, vacation, and sick leave to the City-method comparison. Per-agency accrual hours and formulas from the source study. Vacation and sick hours are valued at the loaded regular rate — base + paramedic + education/certification + special operations + longevity — because leave is taken in paid status and every per-period incentive continues to pay. Holiday is valued at base + paramedic only, per MOU language setting holiday at the base hourly rate.<br />
                     &middot; All values per 2912 hrs/yr (56 hrs/wk). Base rate and raises pulled live from the Roseville tab; Special Operations and Longevity editable as % of base.<br />
                     &middot; 55th Percentile = PERCENTILE({agenciesOn.size} comparison agencies, 0.55), Roseville excluded. Hazmat/Rescue defaults to 0 (excluded) per the source study.<br />
                     &middot; <strong>Survey date 9/1/2027:</strong> comparison agencies’ 2028 raises are excluded (after the survey). Roseville’s 2028 is the LMA raise being solved for — type it in to see whether Roseville lands over or under the 55th percentile.<br />
