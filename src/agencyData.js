@@ -136,7 +136,7 @@ export const RANK_LONGEVITY = {
     "City of Rocklin":       "0",
     // Sec. 7.7's threshold is SEVENTEEN years, so a 15-year employee gets nothing.
     // Sec. 7.8 Charter longevity starts at 20 years. Both $0 here.
-    "City of Sacramento":    "0",
+    "City of Sacramento":    "1.5",
   },
   20: {
     // Art. VIII: "Beginning of 10th year to completion of 14th year 2.5% ... Beginning of
@@ -180,7 +180,7 @@ export const RANK_LONGEVITY = {
     // ($100/yr at 20 years) is EXCLUDED - the MOU itself states "Longevity Pay in Article
     // 7.8 is provided for in the City Charter and not through this Agreement," and at
     // $8.33/mo it is immaterial.
-    "City of Sacramento":    "3",
+    "City of Sacramento":    "4.5",
   },
   25: {
     "City of Roseville":     "7.5",  // 20th year and every year thereafter
@@ -191,7 +191,7 @@ export const RANK_LONGEVITY = {
     "El Dorado Hills Fire":  "416.67", // $5,000/yr at 25 yrs, Art. VII.L
     "City of Folsom":        "7.5",  // capped at 7.5% from 20 years on
     "City of Rocklin":       "2.5",  // single tier, no increase after 20
-    "City of Sacramento":    "3",    // Sec. 7.7 flat 3%; Charter $300/yr excluded as above
+    "City of Sacramento":    "4.5",    // Art.15.10(b) eff.10-3-2026: 1.5% @10 + 3.0% @17 = 4.5%; Charter $300/yr excluded as above
   },
 };
 // Longevity figures that come from Abram rather than from MOU text - rendered in red on
