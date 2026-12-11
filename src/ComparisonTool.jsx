@@ -1754,7 +1754,6 @@ export default function ComparisonTool() {
             const myBen = ben(rsRank);
             const myStraight = myTo - myFrom;
             const myAll = myStraight + myBen.total;
-            const myPens = myStraight + myBen.pens;   // straight pay and holiday/FLSA are reportable
             const tone = { ff: C.blue, engineer: C.accent, captain: C.gold };
             const sel = { background: C.card, border: `1px solid ${C.border}`, borderRadius: "7px", color: C.text, fontSize: "13px", fontWeight: 700, padding: "6px 9px", outline: "none", fontFamily: "inherit" };
             return (
@@ -1812,7 +1811,7 @@ export default function ComparisonTool() {
                       { lab: "Straight pay", v: money0(myStraight), sub: `${money0(myFrom)} → ${money0(myTo)}`, c: myStraight < 0 ? C.danger : C.green },
                       { lab: "Added benefits", v: money0(myBen.total), sub: "holiday + FLSA + deferred", c: C.green },
                       { lab: "Total per year", v: money0(myAll), sub: "recurring", c: myAll < 0 ? C.danger : C.green, big: true },
-                      { lab: "Of that, pensionable", v: money0(myPens), sub: "follows you into retirement", c: C.blue },
+                      { lab: "Of that, pensionable", v: money0(myStraight + myBen.pens), sub: "follows you into retirement", c: C.blue },
                       { lab: "Each 24-hr OT shift", v: money(myBen.ot), sub: "on top, time and one-half", c: C.gold },
                     ].map(k => (
                       <div key={k.lab} style={{ padding: "12px 14px", background: C.bg, border: `1px solid ${C.border}`, borderRadius: "10px" }}>
@@ -1839,7 +1838,7 @@ export default function ComparisonTool() {
                     </div>
                     <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
                       <thead><tr>
-                        {["Incentives", `${Y.from} annual`, `${Y.to} annual`, "Change / yr", "Effective raise"].map((h, i) => (
+                        {["Incentives", `${Y.from} base + incentives`, `${Y.to} base + incentives`, "Change / yr", "Effective raise"].map((h, i) => (
                           <th key={h} style={{ textAlign: i === 0 ? "left" : "right", padding: "4px 8px", borderBottom: `1px solid ${C.border}`, fontSize: "10px", textTransform: "uppercase", letterSpacing: ".5px", color: C.textDim }}>{h}</th>
                         ))}
                       </tr></thead>
@@ -1860,7 +1859,7 @@ export default function ComparisonTool() {
                       </tbody>
                     </table>
                     <div style={{ marginTop: "6px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "8px", fontSize: "11.5px" }}>
-                      {[["Holiday sell-back, 168 hrs", b.hol, true], ["FLSA “over 64”, 4×17 hrs", b.fls, true], ["City deferred comp, 3%", b.def, false], ["Each 24-hr OT shift", b.ot, null]].map(([lab, v, pens]) => (
+                      {[["Holiday sell-back, 168 hrs", b.hol, true], ["FLSA \u201cover 64\u201d, 4\u00d717 hrs", b.fls, true], ["City deferred comp, 3%", b.def, false], ["Each 24-hr OT shift", b.ot, null]].map(([lab, v, pens]) => (
                         <div key={lab} style={{ padding: "7px 9px", background: pens === null ? "rgba(154,118,54,0.07)" : pens ? "rgba(37,99,168,0.07)" : C.bg, border: `1px solid ${C.border}`, borderRadius: "7px" }}>
                           <div style={{ color: C.textDim, fontSize: "10px", textTransform: "uppercase", letterSpacing: ".4px" }}>{lab}</div>
                           <div style={{ fontWeight: 700, color: v < 0 ? C.danger : C.green, fontSize: "14px" }}>{(v >= 0 ? "+" : "") + money(v)}</div>
@@ -1875,8 +1874,7 @@ export default function ComparisonTool() {
                 <div className="fade" style={{ fontSize: "12px", color: C.textMuted, lineHeight: 1.65, padding: "12px 15px", background: "rgba(73,89,45,0.06)", border: `1px solid ${C.border}`, borderRadius: "10px" }}>
                   <strong style={{ color: C.text }}>How this is built.</strong> Salary Schedule B, {("Step " + rsStep)}, {RS_HRS.toLocaleString()}-hour schedule. 2025 is derived: the published 2026 rate divided by the 6.5% COLA in Art. I A.1, since no 2025 Roseville schedule was available to read. Step factors come from the published 03/21/2026 schedule; all three ranks share one ladder, so the effective-raise percentages do not change with step \u2014 only the dollars do. 2027: Engineer aligned to 7.5% above Firefighter Paramedic II and Captain to 10% above Engineer, with FF classes at 0% (MOU Ch.2 Art. I A.2). 2028: the Labor Market Adjustment above, then Engineer to 10% above FF Paramedic and Captain 10% above Engineer (A.3). 2029: FF classes +1.75% with the alignment maintained (A.4).{" "}
                   <strong style={{ color: C.text }}>The 5% that ends.</strong> The Engineer&rsquo;s FAD/O Pump Apparatus certificate and the Captain&rsquo;s paramedic or Engine Boss pay cease 1/9/2027 and become minimum qualifications. Both were already reported to CalPERS as special compensation under Art. XI, so the roll-in relocates pensionable pay rather than creating it &mdash; the grid shows the net. Firefighters lose nothing, so the incentive maximum is 30% for every rank from 2027 on.{" "}
-                  <strong style={{ color: C.text }}>Pensionable.</strong> Straight pay and holiday sell-back are reported to CalPERS; FLSA &ldquo;over 64&rdquo; is regularly scheduled overtime the City reports as PERSable (recorded on A. Neitling&rsquo;s authority, not from MOU text). Deferred compensation and discretionary overtime are not reportable and stop at separation.
-                </div>
+                  <strong style={{ color: C.text }}>What the columns are.</strong> Base pay plus percentage-of-base incentives only &mdash; <em>not</em> total gross, so they will not reconcile to a pay stub. Holiday sell-back, FLSA &ldquo;over 64&rdquo;, deferred compensation and overtime are shown separately beneath each rank. <strong style={{ color: C.text }}>Pensionable.</strong> Base pay, incentives and holiday sell-back are reported to CalPERS; FLSA &ldquo;over 64&rdquo; is regularly scheduled overtime the City reports as PERSable. Deferred compensation and discretionary overtime are not, and stop at separation.</div>
               </div>
             </section>
             );
