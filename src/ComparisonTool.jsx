@@ -264,8 +264,30 @@ const RS_RANKS = [
   { k: "captain",  label: "Fire Captain",               short: "Captain"  },
 ];
 const RS_LEVELS = Array.from({ length: 13 }, (_, i) => i * 0.025);  // 0% .. 30%
+// Salary Schedule B step factors, as a share of top step. Taken from the published
+// schedule effective 03/21/2026 rather than assumed from the "3% between steps" rule
+// in MOU Ch.2 Art. I B - the two agree, and all three ranks share one factor to
+// within 1.3e-05, so a single table drives every rank. Step I is top step.
+const RS_STEPS = [
+  { k: "I", label: "Step I \u2014 top step" }, { k: "H", label: "Step H" }, { k: "G", label: "Step G" },
+  { k: "F", label: "Step F" }, { k: "E", label: "Step E" }, { k: "D", label: "Step D" },
+  { k: "C", label: "Step C" }, { k: "B", label: "Step B" }, { k: "A", label: "Step A \u2014 entry" },
+];
+// Published Salary Schedule B hourly rates, effective 03/21/2026 - verbatim, not derived.
+// Firefighter Paramedic II is the 2027+ anchor; the Engineer and Captain columns are used
+// only for the 2026 side of a comparison, because from 2027 the contract derives them
+// from Firefighter Paramedic II (Ch.2 Art. I A.2).
+const RS_SCHED_B = {
+  ff:       { A:35.2181, B:36.8733, C:37.9795, D:39.1189, E:40.2924, F:41.5011, G:42.7462, H:44.0287, I:45.3495 },
+  engineer: { A:36.0993, B:37.7958, C:38.9298, D:40.0978, E:41.3005, F:42.5396, G:43.8158, H:45.1303, I:46.4842 },
+  captain:  { A:39.3464, B:41.1956, C:42.4315, D:43.7044, E:45.0155, F:46.3661, G:47.7570, H:49.1897, I:50.6660 },
+};
 // Base hourly by rank and year. lma is the City 55% headline as a decimal.
-function rsBases(ff26, eng26, cap26, lma) {
+// sf scales every year to a non-top salary step; the ladder is proportional, so one
+// multiplier on the 2026 bases carries correctly through 2029.
+function rsBases(lma, stepKey) {
+  const k = RS_SCHED_B.ff[stepKey] ? stepKey : "I";
+  const ff26 = RS_SCHED_B.ff[k], eng26 = RS_SCHED_B.engineer[k], cap26 = RS_SCHED_B.captain[k];
   const ff27 = ff26, eng27 = ff27 * 1.075, cap27 = eng27 * 1.10;
   const ff28 = ff27 * (1 + lma), eng28 = ff28 * 1.10, cap28 = eng28 * 1.10;
   const g = 1.0175;
@@ -572,6 +594,7 @@ export default function ComparisonTool() {
   const [rsRank, setRsRank] = useState("captain");
   const [rsLevel, setRsLevel] = useState(0.275);
   const [rsYear, setRsYear] = useState("2028");
+  const [rsStep, setRsStep] = useState("I");
   // Cosumnes' 4.5% OPEB trust contribution (Side Letter 2018-04 Sec. E, 3%, plus 1.5%
   // eff. 7/1/2021). EXCLUDED by default, which is how the Total Compensation Study has
   // been run to date - the City has not picked it up. That default is what the public
@@ -1688,9 +1711,14 @@ export default function ComparisonTool() {
             // LMA comes straight off the City 55% tab's headline. .total (not .delta)
             // so a 2028 raise typed into Roseville's cell is respected.
             const lma = (neededRaisePct?.total ?? 0) / 100;
-            const eng26 = RANK_BASE_HRLY.engineer["City of Roseville"];
-            const cap26 = RANK_BASE_HRLY.captain["City of Roseville"];
-            const B = rsBases(RV.hourly, eng26, cap26, lma);
+            // Drift guard: the published top-step figures above must still agree with the
+            // dataset the rest of the tool runs on, or this tab silently diverges.
+            const _rsDrift = [
+              Math.abs(RS_SCHED_B.ff.I - RV.hourly) > 0.002 ? "FF/Medic" : null,
+              Math.abs(RS_SCHED_B.engineer.I - RANK_BASE_HRLY.engineer["City of Roseville"]) > 0.002 ? "Engineer" : null,
+              Math.abs(RS_SCHED_B.captain.I - RANK_BASE_HRLY.captain["City of Roseville"]) > 0.002 ? "Captain" : null,
+            ].filter(Boolean);
+            const B = rsBases(lma, rsStep);
             const YEARS = [
               { id: "2027", from: 2026, to: 2027, label: "2027", sub: "rank separation" },
               { id: "2028", from: 2027, to: 2028, label: "2028", sub: "LMA + 10% step" },
@@ -1728,6 +1756,12 @@ export default function ComparisonTool() {
                   <div className="sec-sub">Effective raise by rank and incentive level, plus the benefits a higher base drags along with it. The 2028 Labor Market Adjustment is not typed in here &mdash; it is read live off the City 55% tab, so this page moves whenever that model moves.</div>
                 </div>
 
+                {_rsDrift.length > 0 && (
+                  <div style={{ border: `1px solid ${C.danger}`, borderRadius: "8px", background: "rgba(168,30,30,0.06)", padding: "11px 14px", marginBottom: "16px", fontSize: "12.5px", lineHeight: 1.6, color: C.text }}>
+                    <strong style={{ color: C.danger }}>Drift warning.</strong>{" "}
+                    The published Schedule B top-step rates on this tab no longer match the dataset the rest of the tool uses ({_rsDrift.join(", ")}). Update RS_SCHED_B in ComparisonTool.jsx against the current City salary schedule, or this page will disagree with the City 55% tab.
+                  </div>
+                )}
                 <div className="fade" style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center", marginBottom: "16px", padding: "11px 14px", background: "rgba(73,89,45,0.06)", border: `1px solid ${C.border}`, borderRadius: "10px" }}>
                   <span style={{ fontSize: "12px", color: C.textMuted }}>Showing</span>
                   {YEARS.map(y => (
@@ -1737,6 +1771,7 @@ export default function ComparisonTool() {
                     </button>
                   ))}
                   <span style={{ marginLeft: "auto", fontSize: "12px", color: C.textMuted }}>
+                    {rsStep !== "I" && <span style={{ color: C.gold, fontWeight: 700, marginRight: "14px" }}>Schedule B, Step {rsStep} \u2014 every figure below is at this step</span>}
                     2028 LMA from City 55%: <strong style={{ color: lma > 0 ? C.danger : C.green, fontSize: "14px" }}>{(lma * 100).toFixed(2)}%</strong>
                   </span>
                 </div>
@@ -1747,6 +1782,10 @@ export default function ComparisonTool() {
                     <span style={{ fontSize: "12px", fontWeight: 700, letterSpacing: "1px", textTransform: "uppercase", color: C.textMuted }}>I am a</span>
                     <select value={rsRank} onChange={e => setRsRank(e.target.value)} style={sel}>
                       {RS_RANKS.map(r => <option key={r.k} value={r.k}>{r.label}</option>)}
+                    </select>
+                    <span style={{ fontSize: "12px", fontWeight: 700, letterSpacing: "1px", textTransform: "uppercase", color: C.textMuted }}>at</span>
+                    <select value={rsStep} onChange={e => setRsStep(e.target.value)} style={sel}>
+                      {RS_STEPS.map(st => <option key={st.k} value={st.k}>{st.label}</option>)}
                     </select>
                     <span style={{ fontSize: "12px", fontWeight: 700, letterSpacing: "1px", textTransform: "uppercase", color: C.textMuted }}>carrying</span>
                     <select value={rsLevel} onChange={e => setRsLevel(parseFloat(e.target.value))} style={sel}>
@@ -1824,7 +1863,7 @@ export default function ComparisonTool() {
                 })}
 
                 <div className="fade" style={{ fontSize: "12px", color: C.textMuted, lineHeight: 1.65, padding: "12px 15px", background: "rgba(73,89,45,0.06)", border: `1px solid ${C.border}`, borderRadius: "10px" }}>
-                  <strong style={{ color: C.text }}>How this is built.</strong> Top step, {RS_HRS.toLocaleString()}-hour schedule. 2027: Engineer aligned to 7.5% above Firefighter Paramedic II and Captain to 10% above Engineer, with FF classes at 0% (MOU Ch.2 Art. I A.2). 2028: the Labor Market Adjustment above, then Engineer to 10% above FF Paramedic and Captain 10% above Engineer (A.3). 2029: FF classes +1.75% with the alignment maintained (A.4).{" "}
+                  <strong style={{ color: C.text }}>How this is built.</strong> Salary Schedule B, {("Step " + rsStep)}, {RS_HRS.toLocaleString()}-hour schedule. Step factors come from the published 03/21/2026 schedule; all three ranks share one ladder, so the effective-raise percentages do not change with step \u2014 only the dollars do. 2027: Engineer aligned to 7.5% above Firefighter Paramedic II and Captain to 10% above Engineer, with FF classes at 0% (MOU Ch.2 Art. I A.2). 2028: the Labor Market Adjustment above, then Engineer to 10% above FF Paramedic and Captain 10% above Engineer (A.3). 2029: FF classes +1.75% with the alignment maintained (A.4).{" "}
                   <strong style={{ color: C.text }}>The 5% that ends.</strong> The Engineer&rsquo;s FAD/O Pump Apparatus certificate and the Captain&rsquo;s paramedic or Engine Boss pay cease 1/9/2027 and become minimum qualifications. Both were already reported to CalPERS as special compensation under Art. XI, so the roll-in relocates pensionable pay rather than creating it &mdash; the grid shows the net. Firefighters lose nothing, so the incentive maximum is 30% for every rank from 2027 on.{" "}
                   <strong style={{ color: C.text }}>Pensionable.</strong> Straight pay and holiday sell-back are reported to CalPERS; FLSA &ldquo;over 64&rdquo; is regularly scheduled overtime the City reports as PERSable (recorded on A. Neitling&rsquo;s authority, not from MOU text). Deferred compensation and discretionary overtime are not reportable and stop at separation.
                 </div>
