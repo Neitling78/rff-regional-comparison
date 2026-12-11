@@ -258,6 +258,7 @@ const RS_FLSA_HRS = 4 * 17;          // "FLSA over 64": 4 hrs, 17 periods, strai
 const RS_DEFERRED = 0.03;            // City deferred comp, 3% of base after 5 yrs
 const RS_OT_HRS = 24 * 1.5;          // one 24-hr overtime shift at time and one-half
 const RS_LOST_CERT = { ff: 0, engineer: 0.05, captain: 0.05 };
+const RS_COLA_2026 = 1.065;   // MOU Ch.2 Art. I A.1, eff. 03/21/2026 (EMT I got 10%, not modelled here)
 const RS_RANKS = [
   { k: "ff",       label: "Firefighter / Paramedic II", short: "FF/Medic" },
   { k: "engineer", label: "Fire Engineer",              short: "Engineer" },
@@ -288,10 +289,16 @@ const RS_SCHED_B = {
 function rsBases(lma, stepKey) {
   const k = RS_SCHED_B.ff[stepKey] ? stepKey : "I";
   const ff26 = RS_SCHED_B.ff[k], eng26 = RS_SCHED_B.engineer[k], cap26 = RS_SCHED_B.captain[k];
+  // 2025 is DERIVED, not published. MOU Ch.2 Art. I A.1 gave Fire Engineer, Firefighter
+  // Paramedic I and II and Fire Captain 6.5% on both schedules effective 03/21/2026, so
+  // the pre-contract rate is the published 2026 rate divided by 1.065. No 2025 Roseville
+  // salary schedule was available to read this off directly.
+  const d25 = RS_COLA_2026;
   const ff27 = ff26, eng27 = ff27 * 1.075, cap27 = eng27 * 1.10;
   const ff28 = ff27 * (1 + lma), eng28 = ff28 * 1.10, cap28 = eng28 * 1.10;
   const g = 1.0175;
   return {
+    2025: { ff: ff26 / d25, engineer: eng26 / d25, captain: cap26 / d25 },
     2026: { ff: ff26, engineer: eng26, captain: cap26 },
     2027: { ff: ff27, engineer: eng27, captain: cap27 },
     2028: { ff: ff28, engineer: eng28, captain: cap28 },
@@ -1720,14 +1727,17 @@ export default function ComparisonTool() {
             ].filter(Boolean);
             const B = rsBases(lma, rsStep);
             const YEARS = [
+              { id: "2026", from: 2025, to: 2026, label: "2026", sub: "6.5% COLA" },
               { id: "2027", from: 2026, to: 2027, label: "2027", sub: "rank separation" },
               { id: "2028", from: 2027, to: 2028, label: "2028", sub: "LMA + 10% step" },
               { id: "2029", from: 2028, to: 2029, label: "2029", sub: "+1.75%" },
-              { id: "all",  from: 2026, to: 2029, label: "2026 → 2029", sub: "everything" },
+              { id: "all",  from: 2025, to: 2029, label: "2025 → 2029", sub: "whole contract" },
             ];
             const Y = YEARS.find(y => y.id === rsYear) || YEARS[1];
             // The cert ceases on 1/9/2027, so it is carried only when the window opens in 2026.
-            const lostFor = (rk) => (Y.from === 2026 ? RS_LOST_CERT[rk] : 0);
+            // The certificate pay ceases 1/9/2027, so it is carried on the "from" side only
+            // when the window actually crosses that date. 2025 and 2026 both had it.
+            const lostFor = (rk) => (Y.from <= 2026 && Y.to >= 2027 ? RS_LOST_CERT[rk] : 0);
             const payFrom = (rk, lvl) => rsPay(B[Y.from][rk], lvl, lostFor(rk));
             const payTo   = (rk, lvl) => rsPay(B[Y.to][rk], lvl, 0);
             const dBase   = (rk) => B[Y.to][rk] - B[Y.from][rk];
@@ -1863,7 +1873,7 @@ export default function ComparisonTool() {
                 })}
 
                 <div className="fade" style={{ fontSize: "12px", color: C.textMuted, lineHeight: 1.65, padding: "12px 15px", background: "rgba(73,89,45,0.06)", border: `1px solid ${C.border}`, borderRadius: "10px" }}>
-                  <strong style={{ color: C.text }}>How this is built.</strong> Salary Schedule B, {("Step " + rsStep)}, {RS_HRS.toLocaleString()}-hour schedule. Step factors come from the published 03/21/2026 schedule; all three ranks share one ladder, so the effective-raise percentages do not change with step \u2014 only the dollars do. 2027: Engineer aligned to 7.5% above Firefighter Paramedic II and Captain to 10% above Engineer, with FF classes at 0% (MOU Ch.2 Art. I A.2). 2028: the Labor Market Adjustment above, then Engineer to 10% above FF Paramedic and Captain 10% above Engineer (A.3). 2029: FF classes +1.75% with the alignment maintained (A.4).{" "}
+                  <strong style={{ color: C.text }}>How this is built.</strong> Salary Schedule B, {("Step " + rsStep)}, {RS_HRS.toLocaleString()}-hour schedule. 2025 is derived: the published 2026 rate divided by the 6.5% COLA in Art. I A.1, since no 2025 Roseville schedule was available to read. Step factors come from the published 03/21/2026 schedule; all three ranks share one ladder, so the effective-raise percentages do not change with step \u2014 only the dollars do. 2027: Engineer aligned to 7.5% above Firefighter Paramedic II and Captain to 10% above Engineer, with FF classes at 0% (MOU Ch.2 Art. I A.2). 2028: the Labor Market Adjustment above, then Engineer to 10% above FF Paramedic and Captain 10% above Engineer (A.3). 2029: FF classes +1.75% with the alignment maintained (A.4).{" "}
                   <strong style={{ color: C.text }}>The 5% that ends.</strong> The Engineer&rsquo;s FAD/O Pump Apparatus certificate and the Captain&rsquo;s paramedic or Engine Boss pay cease 1/9/2027 and become minimum qualifications. Both were already reported to CalPERS as special compensation under Art. XI, so the roll-in relocates pensionable pay rather than creating it &mdash; the grid shows the net. Firefighters lose nothing, so the incentive maximum is 30% for every rank from 2027 on.{" "}
                   <strong style={{ color: C.text }}>Pensionable.</strong> Straight pay and holiday sell-back are reported to CalPERS; FLSA &ldquo;over 64&rdquo; is regularly scheduled overtime the City reports as PERSable (recorded on A. Neitling&rsquo;s authority, not from MOU text). Deferred compensation and discretionary overtime are not reportable and stop at separation.
                 </div>
