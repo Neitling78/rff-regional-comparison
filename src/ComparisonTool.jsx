@@ -2703,7 +2703,7 @@ export default function ComparisonTool() {
                                 const isLocked2026 = col.key === 'raise2026' && agencyInput?.locked2026;
                                 const isLocked2027 = col.key === 'raise2027' && agencyInput?.locked2027;
                                 // Contested raise: counted by default but flagged red, with the reason in the note.
-                                const raiseFlag = (col.key === 'raise2027' && agencyInput?.raise2027Flag) ? agencyInput.raise2027Flag : null;
+                                const raiseFlag = (col.key === 'raise2026' && agencyInput?.raise2026Flag) ? agencyInput.raise2026Flag : (col.key === 'raise2027' && agencyInput?.raise2027Flag) ? agencyInput.raise2027Flag : null;
                                 const isLocked2028 = col.key === 'raise2028' && agencyInput?.locked2028;
                                 const isLocked = isLocked2026 || isLocked2027 || isLocked2028;
                                 const canEdit = admin && isRaiseCol && !isLocked && !isPerc && !isPending && raises[agency.name];
