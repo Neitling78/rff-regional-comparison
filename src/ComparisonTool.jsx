@@ -233,6 +233,52 @@ function baseLink(name, content) {
   return <a href={url} target="_blank" rel="noopener noreferrer" title="Open this department's salary schedule in a new tab" style={{ color: "inherit", textDecoration: "underline", textDecorationColor: "rgba(0,0,0,0.3)", textUnderlineOffset: "2px", cursor: "pointer" }} onClick={e => e.stopPropagation()}>{content}</a>;
 }
 
+// ── RANK SEPARATION MODEL ─────────────────────────────────────────────────────
+// What the 2027 rank separation and the 2028 step actually pay a member, by rank
+// and by how many percentage-of-base incentives he carries.
+//
+// Base ladder, all per MOU Ch.2 Art. I A:
+//   2026  published schedule eff. 03/21/2026 (the 6.5% LMA already in it)
+//   2027  A.(2)  FF Para I/II and EMT I get 0%. Engineer aligned to 7.5% above
+//                FF Paramedic II, Captain to 10% above Engineer.
+//   2028  A.(3)  Labor Market Adjustment from the Total Compensation Study, then
+//                Engineer to 10% above FF Paramedic and Captain 10% above Engineer.
+//                The LMA is NOT hardcoded - it is the City 55% tab's live headline.
+//   2029  A.(4)  FF classes +1.75%, the 10%/10% alignment maintained.
+//
+// Incentives: effective 1/9/2027 the Engineer's 5% FAD/O Pump Apparatus certificate
+// (Art. VI table) and the Captain's 5% paramedic or Engine Boss pay (Art. X B.(2)(c))
+// cease and become minimum qualifications. Both were reported to CalPERS as special
+// compensation under Art. XI, so this is a relocation of pensionable pay, not new
+// pensionable pay - the net is what the grid shows. Firefighters lose nothing, so the
+// incentive maximum is 30% for every rank from 2027 forward.
+const RS_HRS = 2912;                 // 56-hr schedule work year
+const RS_HOLIDAY_HRS = 168;          // holiday sell-back, 7 x 24-hr shifts
+const RS_FLSA_HRS = 4 * 17;          // "FLSA over 64": 4 hrs, 17 periods, straight time
+const RS_DEFERRED = 0.03;            // City deferred comp, 3% of base after 5 yrs
+const RS_OT_HRS = 24 * 1.5;          // one 24-hr overtime shift at time and one-half
+const RS_LOST_CERT = { ff: 0, engineer: 0.05, captain: 0.05 };
+const RS_RANKS = [
+  { k: "ff",       label: "Firefighter / Paramedic II", short: "FF/Medic" },
+  { k: "engineer", label: "Fire Engineer",              short: "Engineer" },
+  { k: "captain",  label: "Fire Captain",               short: "Captain"  },
+];
+const RS_LEVELS = Array.from({ length: 13 }, (_, i) => i * 0.025);  // 0% .. 30%
+// Base hourly by rank and year. lma is the City 55% headline as a decimal.
+function rsBases(ff26, eng26, cap26, lma) {
+  const ff27 = ff26, eng27 = ff27 * 1.075, cap27 = eng27 * 1.10;
+  const ff28 = ff27 * (1 + lma), eng28 = ff28 * 1.10, cap28 = eng28 * 1.10;
+  const g = 1.0175;
+  return {
+    2026: { ff: ff26, engineer: eng26, captain: cap26 },
+    2027: { ff: ff27, engineer: eng27, captain: cap27 },
+    2028: { ff: ff28, engineer: eng28, captain: cap28 },
+    2029: { ff: ff28 * g, engineer: eng28 * g, captain: cap28 * g },
+  };
+}
+// Straight pay at a given incentive level. yrFrom carries the cert that ceases.
+function rsPay(base, lvl, lost) { return base * (1 + lvl + lost) * RS_HRS; }
+
 // ── METHODOLOGY REGISTRY ──────────────────────────────────────────────────────
 const METHODOLOGIES = [
   { id: "roseville", label: "City 55%", active: true },
@@ -250,12 +296,13 @@ const METHODOLOGIES = [
   { id: "paycheck",  label: "My Paycheck", active: true },
   { id: "strategies",label: "Strategies", active: true, private: true },
   { id: "payaudit",  label: "Pay Audit", active: true, private: true },
+  { id: "ranksep",   label: "Rank Separation", active: true, private: true },
 ];
 // Tabs that render their own content. A tab added to METHODOLOGIES but not listed
 // here falls through to the "reserved and not populated yet" placeholder, which is
 // exactly the bug the old hand-maintained !== chain kept producing.
 const BUILT_TABS = ["roseville","true55","strategies","total4yr","truecost","otvalue",
-  "engineer","captain","bc","timebank","flsaleave","retmed","recruit","paycheck","payaudit"];
+  "engineer","captain","bc","timebank","flsaleave","retmed","recruit","paycheck","payaudit","ranksep"];
 const EMPTY_VERIFY = Object.freeze({}); // Verification tab retired - see note at verifyData
 const ADMIN_PIN = "1592"; // change to any code; private tabs + all editing unlock with this PIN
 // How long one PIN entry keeps the tool unlocked. The unlock survives a reload and
@@ -522,6 +569,9 @@ export default function ComparisonTool() {
   const [filterGroup, setFilterGroup] = useState("All");
   const [raises, setRaises] = useState(defaultRaises);
   const [rsvOperationalPct, setRsvOperationalPct] = useState(RSV_OPERATIONAL_DEFAULT);
+  const [rsRank, setRsRank] = useState("captain");
+  const [rsLevel, setRsLevel] = useState(0.275);
+  const [rsYear, setRsYear] = useState("2028");
   // Cosumnes' 4.5% OPEB trust contribution (Side Letter 2018-04 Sec. E, 3%, plus 1.5%
   // eff. 7/1/2021). EXCLUDED by default, which is how the Total Compensation Study has
   // been run to date - the City has not picked it up. That default is what the public
@@ -1633,6 +1683,155 @@ export default function ComparisonTool() {
               </div>
             </section>
           )}
+
+          {activeMethodology === "ranksep" && admin && (() => {
+            // LMA comes straight off the City 55% tab's headline. .total (not .delta)
+            // so a 2028 raise typed into Roseville's cell is respected.
+            const lma = (neededRaisePct?.total ?? 0) / 100;
+            const eng26 = RANK_BASE_HRLY.engineer["City of Roseville"];
+            const cap26 = RANK_BASE_HRLY.captain["City of Roseville"];
+            const B = rsBases(RV.hourly, eng26, cap26, lma);
+            const YEARS = [
+              { id: "2027", from: 2026, to: 2027, label: "2027", sub: "rank separation" },
+              { id: "2028", from: 2027, to: 2028, label: "2028", sub: "LMA + 10% step" },
+              { id: "2029", from: 2028, to: 2029, label: "2029", sub: "+1.75%" },
+              { id: "all",  from: 2026, to: 2029, label: "2026 → 2029", sub: "everything" },
+            ];
+            const Y = YEARS.find(y => y.id === rsYear) || YEARS[1];
+            // The cert ceases on 1/9/2027, so it is carried only when the window opens in 2026.
+            const lostFor = (rk) => (Y.from === 2026 ? RS_LOST_CERT[rk] : 0);
+            const payFrom = (rk, lvl) => rsPay(B[Y.from][rk], lvl, lostFor(rk));
+            const payTo   = (rk, lvl) => rsPay(B[Y.to][rk], lvl, 0);
+            const dBase   = (rk) => B[Y.to][rk] - B[Y.from][rk];
+            const ben = (rk) => {
+              const d = dBase(rk);
+              const hol = d * RS_HOLIDAY_HRS, fls = d * RS_FLSA_HRS, def = d * RS_HRS * RS_DEFERRED;
+              return { hol, fls, def, ot: d * RS_OT_HRS, pens: hol + fls, nonpens: def, total: hol + fls + def };
+            };
+            const money = (x) => (x < 0 ? "−$" : "$") + Math.abs(x).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            const money0 = (x) => (x < 0 ? "−$" : "$") + Math.abs(x).toLocaleString(undefined, { maximumFractionDigits: 0 });
+            const pct2 = (x) => (x >= 0 ? "+" : "−") + Math.abs(x * 100).toFixed(2) + "%";
+            // the member's own numbers
+            const myFrom = payFrom(rsRank, rsLevel), myTo = payTo(rsRank, rsLevel);
+            const myBen = ben(rsRank);
+            const myStraight = myTo - myFrom;
+            const myAll = myStraight + myBen.total;
+            const myPens = myStraight + myBen.pens;   // straight pay and holiday/FLSA are reportable
+            const tone = { ff: C.blue, engineer: C.accent, captain: C.gold };
+            const sel = { background: C.card, border: `1px solid ${C.border}`, borderRadius: "7px", color: C.text, fontSize: "13px", fontWeight: 700, padding: "6px 9px", outline: "none", fontFamily: "inherit" };
+            return (
+            <section style={{ marginTop: 0, paddingBottom: "12px" }}>
+              <div className="wrap">
+                <div className="sec-head fade">
+                  <div className="sec-tag">Private</div>
+                  <div className="sec-title">What Rank Separation Actually Pays</div>
+                  <div className="sec-sub">Effective raise by rank and incentive level, plus the benefits a higher base drags along with it. The 2028 Labor Market Adjustment is not typed in here &mdash; it is read live off the City 55% tab, so this page moves whenever that model moves.</div>
+                </div>
+
+                <div className="fade" style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center", marginBottom: "16px", padding: "11px 14px", background: "rgba(73,89,45,0.06)", border: `1px solid ${C.border}`, borderRadius: "10px" }}>
+                  <span style={{ fontSize: "12px", color: C.textMuted }}>Showing</span>
+                  {YEARS.map(y => (
+                    <button key={y.id} onClick={() => setRsYear(y.id)} className="chip"
+                      style={{ background: rsYear === y.id ? C.accent : "transparent", color: rsYear === y.id ? "#fff" : C.text, border: `1px solid ${rsYear === y.id ? C.accent : C.border}` }}>
+                      {y.label} <span style={{ opacity: .7, fontWeight: 400 }}>&middot; {y.sub}</span>
+                    </button>
+                  ))}
+                  <span style={{ marginLeft: "auto", fontSize: "12px", color: C.textMuted }}>
+                    2028 LMA from City 55%: <strong style={{ color: lma > 0 ? C.danger : C.green, fontSize: "14px" }}>{(lma * 100).toFixed(2)}%</strong>
+                  </span>
+                </div>
+
+                {/* ---- member calculator ---- */}
+                <div className="fade" style={{ border: `1px solid ${tone[rsRank]}`, borderRadius: "14px", padding: "18px 20px", marginBottom: "22px", background: `linear-gradient(180deg, ${C.card}, ${C.bg})` }}>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "center", marginBottom: "16px" }}>
+                    <span style={{ fontSize: "12px", fontWeight: 700, letterSpacing: "1px", textTransform: "uppercase", color: C.textMuted }}>I am a</span>
+                    <select value={rsRank} onChange={e => setRsRank(e.target.value)} style={sel}>
+                      {RS_RANKS.map(r => <option key={r.k} value={r.k}>{r.label}</option>)}
+                    </select>
+                    <span style={{ fontSize: "12px", fontWeight: 700, letterSpacing: "1px", textTransform: "uppercase", color: C.textMuted }}>carrying</span>
+                    <select value={rsLevel} onChange={e => setRsLevel(parseFloat(e.target.value))} style={sel}>
+                      {RS_LEVELS.map(l => <option key={l} value={l}>{(l * 100).toFixed(1)}% incentives</option>)}
+                    </select>
+                    {lostFor(rsRank) > 0 && (
+                      <span style={{ fontSize: "11.5px", color: C.textDim }}>
+                        ({((rsLevel + lostFor(rsRank)) * 100).toFixed(1)}% in 2026, including the 5% that ends)
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "14px" }}>
+                    {[
+                      { lab: "Straight pay", v: money0(myStraight), sub: `${money0(myFrom)} → ${money0(myTo)}`, c: myStraight < 0 ? C.danger : C.green },
+                      { lab: "Added benefits", v: money0(myBen.total), sub: "holiday + FLSA + deferred", c: C.green },
+                      { lab: "Total per year", v: money0(myAll), sub: "recurring", c: myAll < 0 ? C.danger : C.green, big: true },
+                      { lab: "Of that, pensionable", v: money0(myPens), sub: "follows you into retirement", c: C.blue },
+                      { lab: "Each 24-hr OT shift", v: money(myBen.ot), sub: "on top, time and one-half", c: C.gold },
+                    ].map(k => (
+                      <div key={k.lab} style={{ padding: "12px 14px", background: C.bg, border: `1px solid ${C.border}`, borderRadius: "10px" }}>
+                        <div style={{ fontSize: "10px", fontWeight: 700, letterSpacing: "1px", textTransform: "uppercase", color: C.textDim }}>{k.lab}</div>
+                        <div style={{ fontFamily: "'Inter',system-ui,sans-serif", fontWeight: 700, fontSize: k.big ? "30px" : "23px", color: k.c, margin: "5px 0 3px", whiteSpace: "nowrap" }}>{k.v}</div>
+                        <div style={{ fontSize: "11px", color: C.textMuted }}>{k.sub}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* ---- full grid, every rank, every level ---- */}
+                {RS_RANKS.map(r => {
+                  const b = ben(r.k);
+                  const chg = B[Y.to][r.k] / B[Y.from][r.k] - 1;
+                  return (
+                  <div key={r.k} className="fade" style={{ marginBottom: "20px" }}>
+                    <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", borderBottom: `2px solid ${tone[r.k]}`, paddingBottom: "5px", marginBottom: "7px" }}>
+                      <span style={{ fontSize: "16px", fontWeight: 700, color: C.text }}>{r.label}</span>
+                      <span style={{ fontSize: "11.5px", color: C.textMuted }}>
+                        base ${B[Y.from][r.k].toFixed(4)} &rarr; ${B[Y.to][r.k].toFixed(4)}/hr &middot; <strong style={{ color: chg > 0 ? C.green : C.textDim }}>{pct2(chg)}</strong>
+                        {lostFor(r.k) > 0 && <span style={{ color: C.danger }}> &middot; less the 5% certificate</span>}
+                      </span>
+                    </div>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
+                      <thead><tr>
+                        {["Incentives", `${Y.from} annual`, `${Y.to} annual`, "Change / yr", "Effective raise"].map((h, i) => (
+                          <th key={h} style={{ textAlign: i === 0 ? "left" : "right", padding: "4px 8px", borderBottom: `1px solid ${C.border}`, fontSize: "10px", textTransform: "uppercase", letterSpacing: ".5px", color: C.textDim }}>{h}</th>
+                        ))}
+                      </tr></thead>
+                      <tbody>
+                        {RS_LEVELS.map(l => {
+                          const a = payFrom(r.k, l), z = payTo(r.k, l), d = z - a, p = z / a - 1;
+                          const col = Math.abs(p) < 5e-5 ? C.textDim : p < 0 ? C.danger : C.green;
+                          return (
+                            <tr key={l} style={{ background: l === rsLevel && r.k === rsRank ? "rgba(154,118,54,0.10)" : "transparent" }}>
+                              <td style={{ padding: "2.5px 8px", borderBottom: `1px solid ${C.border}`, fontWeight: 700 }}>{(l * 100).toFixed(1)}%</td>
+                              <td style={{ padding: "2.5px 8px", borderBottom: `1px solid ${C.border}`, textAlign: "right" }}>{money0(a)}</td>
+                              <td style={{ padding: "2.5px 8px", borderBottom: `1px solid ${C.border}`, textAlign: "right" }}>{money0(z)}</td>
+                              <td style={{ padding: "2.5px 8px", borderBottom: `1px solid ${C.border}`, textAlign: "right", color: col, fontWeight: 700 }}>{Math.abs(d) < 1 ? "0" : (d > 0 ? "+" : "") + money0(d).replace("$", "$")}</td>
+                              <td style={{ padding: "2.5px 8px", borderBottom: `1px solid ${C.border}`, textAlign: "right", color: col, fontWeight: 700 }}>{pct2(p)}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                    <div style={{ marginTop: "6px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: "8px", fontSize: "11.5px" }}>
+                      {[["Holiday sell-back, 168 hrs", b.hol, true], ["FLSA “over 64”, 4×17 hrs", b.fls, true], ["City deferred comp, 3%", b.def, false], ["Each 24-hr OT shift", b.ot, null]].map(([lab, v, pens]) => (
+                        <div key={lab} style={{ padding: "7px 9px", background: pens === null ? "rgba(154,118,54,0.07)" : pens ? "rgba(37,99,168,0.07)" : C.bg, border: `1px solid ${C.border}`, borderRadius: "7px" }}>
+                          <div style={{ color: C.textDim, fontSize: "10px", textTransform: "uppercase", letterSpacing: ".4px" }}>{lab}</div>
+                          <div style={{ fontWeight: 700, color: v < 0 ? C.danger : C.green, fontSize: "14px" }}>{(v >= 0 ? "+" : "") + money(v)}</div>
+                          <div style={{ color: C.textMuted, fontSize: "10px" }}>{pens === null ? "per shift · not pensionable" : pens ? "pensionable" : "not pensionable"}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  );
+                })}
+
+                <div className="fade" style={{ fontSize: "12px", color: C.textMuted, lineHeight: 1.65, padding: "12px 15px", background: "rgba(73,89,45,0.06)", border: `1px solid ${C.border}`, borderRadius: "10px" }}>
+                  <strong style={{ color: C.text }}>How this is built.</strong> Top step, {RS_HRS.toLocaleString()}-hour schedule. 2027: Engineer aligned to 7.5% above Firefighter Paramedic II and Captain to 10% above Engineer, with FF classes at 0% (MOU Ch.2 Art. I A.2). 2028: the Labor Market Adjustment above, then Engineer to 10% above FF Paramedic and Captain 10% above Engineer (A.3). 2029: FF classes +1.75% with the alignment maintained (A.4).{" "}
+                  <strong style={{ color: C.text }}>The 5% that ends.</strong> The Engineer&rsquo;s FAD/O Pump Apparatus certificate and the Captain&rsquo;s paramedic or Engine Boss pay cease 1/9/2027 and become minimum qualifications. Both were already reported to CalPERS as special compensation under Art. XI, so the roll-in relocates pensionable pay rather than creating it &mdash; the grid shows the net. Firefighters lose nothing, so the incentive maximum is 30% for every rank from 2027 on.{" "}
+                  <strong style={{ color: C.text }}>Pensionable.</strong> Straight pay and holiday sell-back are reported to CalPERS; FLSA &ldquo;over 64&rdquo; is regularly scheduled overtime the City reports as PERSable (recorded on A. Neitling&rsquo;s authority, not from MOU text). Deferred compensation and discretionary overtime are not reportable and stop at separation.
+                </div>
+              </div>
+            </section>
+            );
+          })()}
 
           {activeMethodology === "total4yr" && admin && (() => {
             // The 2028 LMA raise shown here IS the City 55% tab's headline "raise needed."
