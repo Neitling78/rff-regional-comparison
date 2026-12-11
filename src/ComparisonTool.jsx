@@ -325,7 +325,7 @@ const METHODOLOGIES = [
   { id: "paycheck",  label: "My Paycheck", active: true },
   { id: "strategies",label: "Strategies", active: true, private: true },
   { id: "payaudit",  label: "Pay Audit", active: true, private: true },
-  { id: "ranksep",   label: "Rank Separation", active: true, private: true },
+  { id: "ranksep",   label: "Rank Separation", active: true },
 ];
 // Tabs that render their own content. A tab added to METHODOLOGIES but not listed
 // here falls through to the "reserved and not populated yet" placeholder, which is
@@ -1714,7 +1714,7 @@ export default function ComparisonTool() {
             </section>
           )}
 
-          {activeMethodology === "ranksep" && admin && (() => {
+          {activeMethodology === "ranksep" && (() => {
             // LMA comes straight off the City 55% tab's headline. .total (not .delta)
             // so a 2028 raise typed into Roseville's cell is respected.
             const lma = (neededRaisePct?.total ?? 0) / 100;
@@ -1761,7 +1761,7 @@ export default function ComparisonTool() {
             <section style={{ marginTop: 0, paddingBottom: "12px" }}>
               <div className="wrap">
                 <div className="sec-head fade">
-                  <div className="sec-tag">Private</div>
+                  <div className="sec-tag">2026&ndash;2029 Agreement</div>
                   <div className="sec-title">What Rank Separation Actually Pays</div>
                   <div className="sec-sub">Effective raise by rank and incentive level, plus the benefits a higher base drags along with it. The 2028 Labor Market Adjustment is not typed in here &mdash; it is read live off the City 55% tab, so this page moves whenever that model moves.</div>
                 </div>
