@@ -118,7 +118,16 @@ function fmtVal(col, v) {
 }
 
 // Default raises from source data.
-function defaultRaises(custom) {
+// Raises that are MODELLED, not settled. The public site shows them at 0 so nothing
+// unsigned is published under the Local's name; unlocking admin restores the working
+// figures. Sac Metro 2026/2027 are an unsigned Fire Board offer; Sac City 2027 is
+// settled but lands in October 2027, after the 9/1/2027 survey date, so the City can
+// fairly argue it should not count.
+const PUBLIC_RAISE_ZEROS = {
+  "Sacramento Metro Fire": ["raise2026", "raise2027"],
+  "City of Sacramento": ["raise2027"],
+};
+function defaultRaises(custom, publicMode) {
   // User-added departments need raise-editor entries too, otherwise their 2026/2027/2028
   // cells render as "-" and cannot be edited like every other agency's.
   let cu = custom;
@@ -141,6 +150,20 @@ function defaultRaises(custom) {
         : String(Math.round((a.raise2028 ?? 0) * 10000) / 100),
     }])
   ), seeded);
+}
+function raisesFor(custom, publicMode) {
+  const r = defaultRaises(custom);
+  if (!publicMode) return r;
+  const locked = Object.fromEntries(AGENCY_INPUTS.map(a => [a.name, a]));
+  Object.entries(PUBLIC_RAISE_ZEROS).forEach(([name, keys]) => {
+    if (!r[name]) return;
+    keys.forEach(k => {
+      const a = locked[name];
+      const isLocked = k === "raise2026" ? a?.locked2026 : k === "raise2027" ? a?.locked2027 : a?.locked2028;
+      if (!isLocked) r[name] = Object.assign({}, r[name], { [k]: "0" });
+    });
+  });
+  return r;
 }
 
 const RSV_OPERATIONAL_DEFAULT = "5"; // Roseville operational incentive default: 5% of FF+Medic
@@ -596,7 +619,7 @@ export default function ComparisonTool() {
   const [sortKey, setSortKey] = useState("monthlyGross");
   const [sortDir, setSortDir] = useState("desc");
   const [filterGroup, setFilterGroup] = useState("All");
-  const [raises, setRaises] = useState(defaultRaises);
+  const [raises, setRaises] = useState(() => raisesFor(undefined, adminExpiry() === 0));
   const [rsvOperationalPct, setRsvOperationalPct] = useState(RSV_OPERATIONAL_DEFAULT);
   const [rsRank, setRsRank] = useState("captain");
   const [rsLevel, setRsLevel] = useState(0.275);
@@ -750,6 +773,7 @@ export default function ComparisonTool() {
     if (admin) { // manual lock clears the unlock immediately, before its 20 minutes are up
       try { localStorage.removeItem(ADMIN_KEY); } catch (e) {}
       setAdmin(false);
+      setRaises(raisesFor(customAgencies, true));   // back to the published figures
       return;
     }
     const mins = Math.round(ADMIN_TTL_MS / 60000);
@@ -759,6 +783,7 @@ export default function ComparisonTool() {
     if (p === ADMIN_PIN) {
       try { localStorage.setItem(ADMIN_KEY, String(Date.now() + ADMIN_TTL_MS)); } catch (e) {}
       setAdmin(true);
+      setRaises(raisesFor(customAgencies, false));  // restore the working defaults
     }
     else if (p != null && p !== "") window.alert("Incorrect PIN.");
   }
@@ -889,12 +914,12 @@ export default function ComparisonTool() {
   }
 
   function resetRaises() {
-    setRaises(defaultRaises(customAgencies));
+    setRaises(raisesFor(customAgencies, !admin));
     setRsvOperationalPct(RSV_OPERATIONAL_DEFAULT);
   }
 
   const hasCustomRaises = useMemo(() => {
-    const defaults = defaultRaises(customAgencies);
+    const defaults = raisesFor(customAgencies, !admin);
     const raiseChanged = AGENCY_INPUTS.some(a => {
       const d = defaults[a.name];
       const c = raises[a.name];
@@ -1717,7 +1742,9 @@ export default function ComparisonTool() {
           {activeMethodology === "ranksep" && (() => {
             // LMA comes straight off the City 55% tab's headline. .total (not .delta)
             // so a 2028 raise typed into Roseville's cell is respected.
-            const lma = (neededRaisePct?.total ?? 0) / 100;
+            // Public view publishes nothing projected: 2028 shows the contract-certain
+            // 7.5%->10% step only. Admin sees the live City 55% figure.
+            const lma = admin ? (neededRaisePct?.total ?? 0) / 100 : 0;
             // Drift guard: the published top-step figures above must still agree with the
             // dataset the rest of the tool runs on, or this tab silently diverges.
             const _rsDrift = [
@@ -1765,6 +1792,11 @@ export default function ComparisonTool() {
                   <div className="sec-sub">Effective raise by rank and incentive level, plus the benefits a higher base drags along with it. The 2028 Labor Market Adjustment is not typed in here &mdash; it is read live off the City 55% tab, so this page moves whenever that model moves.</div>
                 </div>
 
+                {!admin && (
+                  <div style={{ border: `1px solid ${C.border}`, borderLeft: `3px solid ${C.gold}`, borderRadius: "8px", background: "rgba(154,118,54,0.06)", padding: "11px 14px", marginBottom: "16px", fontSize: "12.5px", lineHeight: 1.6, color: C.text }}>
+                    <strong>The 2028 Labor Market Adjustment is not included below.</strong> It is set by the Total Compensation Study, which has not been run &mdash; the survey data date is September 1, 2027. The 2028 column therefore shows only what the contract already guarantees: the Fire Engineer moving to a full 10% above Firefighter Paramedic II, and the Fire Captain to 10% above the Engineer. Whatever the study delivers lands on top of these figures and lifts all three ranks, because the 10% alignment is maintained.
+                  </div>
+                )}
                 {_rsDrift.length > 0 && (
                   <div style={{ border: `1px solid ${C.danger}`, borderRadius: "8px", background: "rgba(168,30,30,0.06)", padding: "11px 14px", marginBottom: "16px", fontSize: "12.5px", lineHeight: 1.6, color: C.text }}>
                     <strong style={{ color: C.danger }}>Drift warning.</strong>{" "}
@@ -1781,7 +1813,9 @@ export default function ComparisonTool() {
                   ))}
                   <span style={{ marginLeft: "auto", fontSize: "12px", color: C.textMuted }}>
                     {rsStep !== "I" && <span style={{ color: C.gold, fontWeight: 700, marginRight: "14px" }}>Schedule B, Step {rsStep} \u2014 every figure below is at this step</span>}
-                    2028 LMA from City 55%: <strong style={{ color: lma > 0 ? C.danger : C.green, fontSize: "14px" }}>{(lma * 100).toFixed(2)}%</strong>
+                    {admin
+                      ? <>2028 LMA from City 55%: <strong style={{ color: lma > 0 ? C.danger : C.green, fontSize: "14px" }}>{(lma * 100).toFixed(2)}%</strong></>
+                      : <>2028 Labor Market Adjustment: <strong style={{ color: C.textDim, fontSize: "14px" }}>not yet determined</strong></>}
                   </span>
                 </div>
 

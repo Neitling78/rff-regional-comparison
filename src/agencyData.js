@@ -507,7 +507,7 @@ function computeCity(a, o){
   const gross=totalCash+eeR+cR+a.med+a.dv+a.ltd+a.life+medicare+persEE+cityPERS;
   return {
     name:a.name, shortName:a.shortName, highlight:a.highlight, isPercentile:false,
-    raise2026:a.r26d, raise2027:r2(( (a.r27lock?a.r27:(o&&o.raise2027!==undefined&&o.raise2027!==""?(parseFloat(o.raise2027)||0)/100:a.r27)) )*100),
+    raise2026:(a.lock26===false && o && o.raise2026!==undefined && o.raise2026!=="" ? r2(parseFloat(o.raise2026)||0) : a.r26d), raise2027:r2(( (a.r27lock?a.r27:(o&&o.raise2027!==undefined&&o.raise2027!==""?(parseFloat(o.raise2027)||0)/100:a.r27)) )*100),
     raise2028:r2(((o&&o.raise2028!==undefined&&o.raise2028!==""?(parseFloat(o.raise2028)||0)/100:a.r28))*100),
     topStepHrly:r2(hourly), topStepMonthly:r2(B), topFFMedicMonthly:r2(E),
     individualIncentives:r2(ind), operationalIncentives:r2(op), longevity10yr:r2(lon), deferredComp:r2(def),
@@ -549,7 +549,7 @@ function computeTrue(a, o, edit){
   const specialPctDefault=B?r2((specialNative/B)*100):0;
   return {
     name:a.name, shortName:a.shortName, highlight:a.highlight, isPercentile:false,
-    raise2026:a.r26d, raise2027:r2((a.r27lock?a.r27:(o&&o.raise2027!==undefined&&o.raise2027!==""?(parseFloat(o.raise2027)||0)/100:a.r27))*100),
+    raise2026:(a.lock26===false && o && o.raise2026!==undefined && o.raise2026!=="" ? r2(parseFloat(o.raise2026)||0) : a.r26d), raise2027:r2((a.r27lock?a.r27:(o&&o.raise2027!==undefined&&o.raise2027!==""?(parseFloat(o.raise2027)||0)/100:a.r27))*100),
     raise2028:r2(((o&&o.raise2028!==undefined&&o.raise2028!==""?(parseFloat(o.raise2028)||0)/100:a.r28))*100),
     locked2026:true, locked2027:a.r27lock, locked2028:false,
     tc_topStepHrly:r2(hourly), tc_ffMedicMonthly:r2(E), tc_ed:r2(ind), tc_special:r2(special), tc_longevity:r2(lon),
