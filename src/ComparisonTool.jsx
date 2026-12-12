@@ -889,8 +889,13 @@ export default function ComparisonTool() {
   const roseville  = allAgencies.filter(a => a.highlight);
   const percentile = allAgencies.filter(a => a.isPercentile);
   const pending    = allAgencies.filter(a => !a.highlight && !a.isPercentile && a.topStepMonthly === null);
+  // Default-off agencies (Davis, Lodi, West Sacramento) are incomplete enough that they
+  // are excluded from the percentile by default. Publicly they do not render at all -
+  // a greyed row with an unchecked box invites "why is that one not counted?" from
+  // people with no way to answer it. Admin still sees and can toggle them.
   const rest       = allAgencies
     .filter(a => !a.highlight && !a.isPercentile && a.topStepMonthly !== null)
+    .filter(a => admin || !OFF_BY_DEFAULT.has(a.name))
     .sort((a, b) => {
       const av = a[sortKey], bv = b[sortKey];
       if (av === null && bv === null) return 0;
