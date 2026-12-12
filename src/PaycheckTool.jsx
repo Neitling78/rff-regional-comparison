@@ -537,6 +537,85 @@ function buildWindow(stubs, plan) {
     projected: have.length ? total / (have.length - unpriced || 1) * need : null,
   };
 }
+// ── FISCAL YEAR VIEW ─────────────────────────────────────────────────────────
+// CalPERS reports on FISCAL years, 1 July to 30 June - not calendar years. A member
+// checking this page against an Annual Member Statement is comparing July-June, so
+// the tool has to speak the same calendar or the two will never agree.
+//
+// The statement does not print "earnings". It prints the member's tax-deferred
+// CONTRIBUTIONS for the fiscal year. For a Classic member at 9% those are the same
+// fact: contributions / 0.09 = reportable earnings. Verified against four of
+// A. Neitling's statements, FY2022-23 through FY2025-26.
+function fiscalYearOf(ms) {
+  const d = new Date(ms);
+  const y = d.getUTCFullYear(), m = d.getUTCMonth() + 1;   // 1-12
+  return m >= 7 ? `${y}–${String(y + 1).slice(2)}` : `${y - 1}–${String(y).slice(2)}`;
+}
+const FY_PERIODS = 26;
+function byFiscalYear(stubs) {
+  const acc = {};
+  stubs.forEach(st => {
+    const ms = parseIso(st.sortKey); if (ms == null) return;
+    const fy = fiscalYearOf(ms);
+    const p = st.a.pers;
+    const amt = (p.normalReportable == null && p.specialReportable == null)
+      ? null : (p.normalReportable || 0) + (p.specialReportable || 0);
+    const a = acc[fy] = acc[fy] || { fy, total: 0, count: 0, unpriced: 0 };
+    a.count++;
+    if (amt == null) a.unpriced++; else a.total += amt;
+  });
+  return Object.values(acc).sort((x, y) => (x.fy < y.fy ? 1 : -1));
+}
+function FiscalYears({ C, stubs }) {
+  const S = useStyles(C);
+  const rows = byFiscalYear(stubs);
+  if (!rows.length) return null;
+  const money0 = n => "$" + Math.round(n).toLocaleString();
+  return (
+    <div style={{ ...S.card, marginTop: "16px" }}>
+      <div style={S.h}>By CalPERS fiscal year &mdash; check this against your statement</div>
+      <table style={{ width: "100%", borderCollapse: "collapse" }}>
+        <thead><tr>
+          {["Fiscal year (Jul–Jun)", "Pay periods", "Reportable from your stubs", ""].map((h, i) => (
+            <th key={h} style={{ ...S.th, textAlign: i === 1 || i === 2 ? "right" : "left" }}>{h}</th>
+          ))}
+        </tr></thead>
+        <tbody>
+          {rows.map(r => {
+            const full = r.count >= FY_PERIODS;
+            return (
+              <tr key={r.fy}>
+                <td style={{ ...S.td, fontWeight: 800 }}>{r.fy}</td>
+                <td style={{ ...S.td, textAlign: "right" }}>{r.count}{full ? "" : ` of ~${FY_PERIODS}`}</td>
+                <td style={{ ...S.td, textAlign: "right", fontVariantNumeric: "tabular-nums", color: full ? C.text : C.danger }}>{money0(r.total)}</td>
+                <td style={{ ...S.td, fontSize: "11.5px", color: full ? C.textMuted : C.danger }}>
+                  {!full ? "partial — upload the rest before comparing"
+                    : r.unpriced ? `${r.unpriced} stub(s) with no derivable rate` : "complete"}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <div style={{ marginTop: "14px", padding: "12px 14px", background: "rgba(37,99,168,0.07)", border: `1px solid ${C.border}`, borderRadius: "10px" }}>
+        <div style={{ fontSize: "12px", fontWeight: 800, letterSpacing: "0.06em", textTransform: "uppercase", color: C.blue, marginBottom: "6px" }}>
+          How to check this against CalPERS
+        </div>
+        <ol style={{ ...S.p, paddingLeft: "20px", marginBottom: "6px" }}>
+          <li>Log in to my<b>CalPERS</b> &rarr; Statements &rarr; Annual Member Statements, and open the PDF for the year you want.</li>
+          <li>Find <b>&ldquo;Your CalPERS Contributions&rdquo;</b> and the <b>Changes in Fiscal Year</b> row. The statement does not print your earnings &mdash; it prints your <b>Tax Deferred Contributions</b> for that fiscal year.</li>
+          <li>Divide that figure by <b>0.09</b>. That is what the City reported you earned. Compare it to the same fiscal year above.</li>
+        </ol>
+        <p style={{ ...S.p, marginBottom: 0, fontSize: "12.5px" }}>
+          <b>If the two disagree, that is a finding, not a bug in this page.</b> Bring it to the Local 1592
+          Secretary. Under MOU Ch.2 Art. XIII C a payroll error can be corrected up to three years back, in
+          either direction, so a gap is worth chasing promptly. PEPRA members: your rate is not 9%, so this
+          division does not apply &mdash; use the rate shown on your own stub.
+        </p>
+      </div>
+    </div>
+  );
+}
 function FinalComp({ C, stubs, plan, setPlan }) {
   const S = useStyles(C);
   const w = buildWindow(stubs, plan);
@@ -651,6 +730,7 @@ export function MyPaycheck({ C }) {
           {unknown.length > 0 && <div style={{ ...S.warn, marginTop: "10px" }}>Not a City of Roseville Statement of Earnings, so no summary: {unknown.join(", ")}. Its lines are still under "Show every line".</div>}
           {dupes.length > 0 && <div style={{ ...S.warn, marginTop: "10px" }}>Skipped as duplicate pay periods: {dupes.join(", ")}</div>}
           {stubs.length > 0 && <FinalComp C={C} stubs={stubs} plan={persPlan} setPlan={setPersPlan} />}
+          {stubs.length > 0 && <FiscalYears C={C} stubs={stubs} />}
           {stubs.length > 1 && <MultiSummary C={C} stubs={stubs} />}
           {stubs.length > 1 && (
             <div style={{ marginTop: "16px", display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
