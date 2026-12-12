@@ -13,7 +13,7 @@
 // when someone actually opens a PDF. isEvalSupported:false closes CVE-2024-4367.
 
 import { useState, useMemo } from "react";
-import { parseStub, analyze, isRosevilleStub, money as stubMoney, isoDate, CATS } from "./paystubParser.js";
+import { parseStub, analyze, isRosevilleStub, money as stubMoney, isoDate, CATS, isCalpersStatement, parseCalpersStatement, amsReportable, AMS_CLASSIC_RATE } from "./paystubParser.js";
 
 // ── Pay Audit unlock code ─────────────────────────────────────────────────────
 // SHA-256 of the code, so the code itself is not sitting in plain text in the bundle.
@@ -616,6 +616,89 @@ function FiscalYears({ C, stubs }) {
     </div>
   );
 }
+// ── CALPERS STATEMENT RECONCILIATION ─────────────────────────────────────────
+// The member downloads his Annual Member Statements from myCalPERS and opens them
+// here, exactly like a paystub - parsed in his own browser, nothing uploaded. The
+// statement gives what the City SAID it paid him; the stubs give what this page
+// derives independently. Where they disagree is the whole point of the feature.
+function CalpersReconcile({ C, statements, setStatements, fyRows }) {
+  const S = useStyles(C);
+  const money0 = n => "$" + Math.round(n).toLocaleString();
+  const parsed = useMemo(() => statements.map(f => {
+    if (!f.rows || !f.rows.length) return { file: f.name, error: f.error || "no readable text" };
+    if (!isCalpersStatement(f.rows)) return { file: f.name, error: "not a CalPERS Annual Member Statement" };
+    const r = parseCalpersStatement(f.rows);
+    return r.ok ? { file: f.name, ...r } : { file: f.name, error: r.reason };
+  }), [statements]);
+  const good = parsed.filter(p => !p.error && p.fiscalYear);
+  const stubByFy = Object.fromEntries((fyRows || []).map(r => [r.fy, r]));
+  return (
+    <div style={{ ...S.card, marginTop: "16px" }}>
+      <div style={S.h}>Reconcile against your CalPERS statements</div>
+      <p style={S.p}>
+        In my<b>CalPERS</b> go to <b>Statements &rarr; Annual Member Statements</b> and download the last
+        three years as PDFs. Open them below. They are read in your browser like your paystubs &mdash;
+        nothing is uploaded and nothing is kept.
+      </p>
+      <StubReader C={C} files={statements} setFiles={setStatements} title="Your CalPERS statements" rawCollapsed>
+        {parsed.some(p => p.error) && (
+          <div style={{ ...S.warn, marginTop: "10px" }}>
+            {parsed.filter(p => p.error).map((p, i) => <div key={i}>{p.file}: {p.error}</div>)}
+          </div>
+        )}
+        {good.length > 0 && (
+          <>
+            <table style={{ width: "100%", borderCollapse: "collapse", marginTop: "14px" }}>
+              <thead><tr>
+                {["Fiscal year", "Contributions", "CalPERS reported", "Your stubs", "Difference", ""].map((h, i) => (
+                  <th key={h} style={{ ...S.th, textAlign: i === 0 || i === 5 ? "left" : "right" }}>{h}</th>
+                ))}
+              </tr></thead>
+              <tbody>
+                {good.slice().sort((a, b) => (a.fiscalYear < b.fiscalYear ? 1 : -1)).map(p => {
+                  const reported = amsReportable(p.taxDeferred, AMS_CLASSIC_RATE);
+                  const mine = stubByFy[p.fiscalYear];
+                  const full = mine && mine.count >= 26;
+                  const diff = (mine && full) ? mine.total - reported : null;
+                  const off = diff != null && Math.abs(diff) > 1;
+                  return (
+                    <tr key={p.fiscalYear}>
+                      <td style={{ ...S.td, fontWeight: 800 }}>{p.fiscalYear}</td>
+                      <td style={{ ...S.td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{money0(p.taxDeferred)}</td>
+                      <td style={{ ...S.td, textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: 700 }}>{money0(reported)}</td>
+                      <td style={{ ...S.td, textAlign: "right", fontVariantNumeric: "tabular-nums", color: mine ? (full ? C.text : C.danger) : C.textDim }}>
+                        {mine ? money0(mine.total) : "—"}
+                        {mine && !full ? ` (${mine.count}/26)` : ""}
+                      </td>
+                      <td style={{ ...S.td, textAlign: "right", fontVariantNumeric: "tabular-nums", fontWeight: 800, color: diff == null ? C.textDim : off ? C.danger : C.green }}>
+                        {diff == null ? "—" : (diff > 0 ? "+" : "") + money0(diff)}
+                      </td>
+                      <td style={{ ...S.td, fontSize: "11.5px", color: C.textMuted }}>
+                        {p.verified === false ? <span style={{ color: C.danger }}>statement did not self-check</span>
+                          : !mine ? "no stubs for this year"
+                          : !full ? "upload the rest of this year"
+                          : off ? "investigate" : "agrees"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <p style={{ ...S.p, marginTop: "12px", marginBottom: 0, fontSize: "12.5px" }}>
+              <b>&ldquo;CalPERS reported&rdquo;</b> is your tax-deferred contribution for that fiscal year divided by
+              the 9% Classic member rate &mdash; the statement prints the contribution, not the pay.
+              <b> &ldquo;Your stubs&rdquo;</b> is the same figure built independently from your own paystubs. A year only
+              compares once all 26 pay periods are loaded; a partial year will always look short.
+              <b> If a full year disagrees, that is a finding.</b> Take it to the Local 1592 Secretary &mdash; MOU
+              Ch.2 Art. XIII C allows payroll corrections up to three years back, in either direction, so do not sit on it.
+              <b> PEPRA members:</b> your rate is not 9%, so the &ldquo;CalPERS reported&rdquo; column does not apply to you.
+            </p>
+          </>
+        )}
+      </StubReader>
+    </div>
+  );
+}
 function FinalComp({ C, stubs, plan, setPlan }) {
   const S = useStyles(C);
   const w = buildWindow(stubs, plan);
@@ -700,6 +783,8 @@ export function MyPaycheck({ C }) {
   const { stubs, dupes, unknown } = useMemo(() => analyzeFiles(files), [files]);
   const [open, setOpen] = useState(null);
   const shown = stubs.length === 1 ? stubs : stubs.filter((_, i) => open === i);
+  const [statements, setStatements] = useState([]);
+  const fyRows = useMemo(() => byFiscalYear(stubs), [stubs]);
   const [persPlan, setPersPlan] = useState("classic");   // Classic is the default: anyone
                                                          // first in CalPERS before 1/1/2013.
 
@@ -731,6 +816,7 @@ export function MyPaycheck({ C }) {
           {dupes.length > 0 && <div style={{ ...S.warn, marginTop: "10px" }}>Skipped as duplicate pay periods: {dupes.join(", ")}</div>}
           {stubs.length > 0 && <FinalComp C={C} stubs={stubs} plan={persPlan} setPlan={setPersPlan} />}
           {stubs.length > 0 && <FiscalYears C={C} stubs={stubs} />}
+          {stubs.length > 0 && <CalpersReconcile C={C} statements={statements} setStatements={setStatements} fyRows={fyRows} />}
           {stubs.length > 1 && <MultiSummary C={C} stubs={stubs} />}
           {stubs.length > 1 && (
             <div style={{ marginTop: "16px", display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>

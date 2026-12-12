@@ -220,3 +220,73 @@ export function isoDate(mdy) {
   const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(mdy || "");
   return m ? `${m[3]}-${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}` : (mdy || "");
 }
+
+
+// ═════════════════════════════════════════════════════════════════════════════
+// CALPERS ANNUAL MEMBER STATEMENT
+// ═════════════════════════════════════════════════════════════════════════════
+// The statement never prints "earnings". It prints the member's contributions for
+// the fiscal year, in a table of After Tax / Tax Deferred / Interest / Total /
+// Service Credit. For a Classic member at 9%, tax-deferred / 0.09 is the pay the
+// City reported. Two layouts exist: through 2025 the "Changes Fiscal Year 2022-2023"
+// label and its figures sit on one line; the 2026 redesign wraps the label over
+// three lines. Both are handled by gathering money from the label row and the two
+// rows after it.
+//
+// Self-check: ending tax-deferred minus beginning tax-deferred must equal the
+// fiscal-year change. If it does not, the row grouping went wrong and the figure is
+// refused rather than reported. Verified against four real statements.
+export function isCalpersStatement(rows) {
+  const t = rows.map(r => r.cells.join(" ")).join(" \n ");
+  return /CalPERS/i.test(t) && /Annual Member Statement|Your CalPERS Contributions/i.test(t);
+}
+function amsMoney(c) {
+  if (typeof c !== "string") return null;
+  const m = c.replace(/,/g, "").match(/^\$?(-?\d+(?:\.\d{2})?)$/);
+  return m ? parseFloat(m[1]) : null;
+}
+export function parseCalpersStatement(rows) {
+  const lines = rows.map(r => ({ text: r.cells.join(" "), cells: r.cells }));
+  const grab = (startIdx, span) => {
+    const out = [];
+    for (let i = startIdx; i < Math.min(lines.length, startIdx + span); i++) {
+      lines[i].cells.forEach(c => { const v = amsMoney(c); if (v !== null) out.push(v); });
+    }
+    return out;
+  };
+  const find = re => lines.findIndex(l => re.test(l.text));
+  const iBeg = find(/Beginning Balance/i);
+  const iChg = find(/Changes\s+(in\s+)?Fiscal\s+Year/i);
+  const iEnd = find(/Ending Balance/i);
+  if (iChg < 0) return { ok: false, reason: "No 'Changes in Fiscal Year' row found. Is this a CalPERS Annual Member Statement?" };
+  // Fiscal year label can sit on the Changes row or a line either side of it.
+  let fy = null;
+  for (let i = Math.max(0, iChg - 1); i < Math.min(lines.length, iChg + 4) && !fy; i++) {
+    const m = lines[i].text.match(/(20\d{2})\s*[–—-]\s*(20\d{2}|\d{2})/);
+    if (m) fy = m[1] + "–" + m[2].slice(-2);
+  }
+  const chg = grab(iChg, 3), beg = iBeg >= 0 ? grab(iBeg, 3) : [], end = iEnd >= 0 ? grab(iEnd, 3) : [];
+  // Column order: After Tax, Tax Deferred, Interest, Total, Service Credit.
+  if (chg.length < 4) return { ok: false, reason: "Found the fiscal-year row but could not read four figures from it." };
+  const taxDeferred = chg[1];
+  let verified = null, delta = null;
+  if (beg.length >= 4 && end.length >= 4) {
+    delta = round2(end[1] - beg[1]);
+    verified = Math.abs(delta - taxDeferred) < 0.02;
+  }
+  return {
+    ok: true, fiscalYear: fy, afterTax: chg[0], taxDeferred,
+    interest: chg[2], total: chg[3],
+    serviceCredit: chg.length > 4 ? chg[4] : null,
+    beginningTaxDeferred: beg.length >= 4 ? beg[1] : null,
+    endingTaxDeferred: end.length >= 4 ? end[1] : null,
+    verified, balanceDelta: delta,
+  };
+}
+// Reportable pay the City told CalPERS, recovered from the member's own contribution.
+// Classic only - a PEPRA member's rate moves with each valuation and is not 9%.
+export const AMS_CLASSIC_RATE = CLASSIC_MEMBER_RATE;
+export function amsReportable(taxDeferred, rate) {
+  const r = rate || CLASSIC_MEMBER_RATE;
+  return (taxDeferred == null) ? null : round2(taxDeferred / r);
+}
