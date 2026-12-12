@@ -1763,6 +1763,7 @@ export default function ComparisonTool() {
               { id: "2027", from: 2026, to: 2027, label: "2027", sub: "rank separation" },
               { id: "2028", from: 2027, to: 2028, label: "2028", sub: "LMA + 10% step" },
               { id: "2029", from: 2028, to: 2029, label: "2029", sub: "+1.75%" },
+              { id: "ret28", from: 2025, to: 2028, label: "2025 → 2028", sub: "retiring end of 2028" },
               { id: "all",  from: 2025, to: 2029, label: "2025 → 2029", sub: "whole contract" },
             ];
             const Y = YEARS.find(y => y.id === rsYear) || YEARS[1];
