@@ -163,12 +163,28 @@ export function analyze(s) {
   pers.employerContrib = employer.length ? sum(employer) : null;
   pers.employerContribYtd = employer.length ? sum(employer, "ytd") : null;
   pers.survivor = (s.vol.find(d => /PERS Survivor/i.test(d.name)) || {}).cur ?? null;
-  if (pers.plan === "Classic") {
-    pers.rate = CLASSIC_MEMBER_RATE;
-    pers.normalReportable = normal ? round2(normal.cur / pers.rate) : null;
-    pers.specialReportable = special ? round2(special.cur / pers.rate) : null;
-    pers.normalReportableYtd = normal ? round2(normal.ytd / pers.rate) : null;
-    pers.specialReportableYtd = special ? round2(special.ytd / pers.rate) : null;
+  // Reportable pay is recovered from the member's own contribution: deduction / rate.
+  // Classic uses the verified 9%. PEPRA's member rate is 50% of normal cost and moves with
+  // each valuation, so it is DERIVED from this stub - contribution / straight-time pay -
+  // and flagged as derived. That keeps the figure honest rather than hardcoding a rate
+  // that silently goes stale.
+  if (pers.plan === "Classic" || pers.plan === "PEPRA") {
+    if (pers.plan === "Classic") {
+      pers.rate = CLASSIC_MEMBER_RATE;
+      pers.rateDerived = false;
+    } else {
+      const r = (normal && straightPay) ? normal.cur / straightPay : null;
+      // Sanity band: a PEPRA safety member rate outside 5%-20% means the straight-pay
+      // basis did not match what CalPERS was reported, so refuse rather than guess.
+      pers.rate = (r && r > 0.05 && r < 0.20) ? r : null;
+      pers.rateDerived = true;
+    }
+    if (pers.rate) {
+      pers.normalReportable = normal ? round2(normal.cur / pers.rate) : null;
+      pers.specialReportable = special ? round2(special.cur / pers.rate) : null;
+      pers.normalReportableYtd = normal ? round2(normal.ytd / pers.rate) : null;
+      pers.specialReportableYtd = special ? round2(special.ytd / pers.rate) : null;
+    }
     // Cross-check against the earnings lines the test stubs show CalPERS counting.
     pers.normalLines = straightPay;
     pers.specialLines = sum(s.earn.filter(e => SPECIAL_COMP_RE.test(e.name) && !/Tax Exempt/i.test(e.name)));

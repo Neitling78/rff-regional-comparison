@@ -473,12 +473,126 @@ function MultiSummary({ C, stubs }) {
   );
 }
 
+
+// ── FINAL COMPENSATION BANNER ────────────────────────────────────────────────
+// Annual pay the City reported to CalPERS, by calendar year, and the final-
+// compensation figure that follows from it.
+//
+// CAVEAT, stated on the page as well: CalPERS does NOT use calendar years. Final
+// compensation is the highest 12 CONSECUTIVE months (Classic) or 36 CONSECUTIVE
+// months (PEPRA). A calendar-year reading is a good approximation and is what a
+// member can check against their own stubs, but a rolling window straddling two
+// years can land higher. Treat this as an estimate, not a CalPERS calculation.
+const PERIODS_PER_YEAR = 26;   // Roseville pays bi-weekly
+function yearOf(iso) { return (iso && /^\d{4}/.test(iso)) ? iso.slice(0, 4) : null; }
+function reportedByYear(stubs) {
+  const byYear = {};
+  stubs.forEach(st => {
+    const y = yearOf(st.sortKey); if (!y) return;
+    (byYear[y] = byYear[y] || []).push(st);
+  });
+  return Object.keys(byYear).sort().map(y => {
+    const rows = byYear[y].slice().sort((a, b) => (a.sortKey < b.sortKey ? -1 : 1));
+    const last = rows[rows.length - 1].a.pers;
+    // YTD on the last stub of the year is the City's own running total - far more
+    // reliable than summing periods, which silently undercounts any missing stub.
+    const ytd = (last.normalReportableYtd != null || last.specialReportableYtd != null)
+      ? (last.normalReportableYtd || 0) + (last.specialReportableYtd || 0) : null;
+    return {
+      year: y, total: ytd, count: rows.length,
+      complete: rows.length >= PERIODS_PER_YEAR,
+      lastCheck: rows[rows.length - 1].a.info.checkDate,
+      plan: last.plan, derived: !!last.rateDerived,
+    };
+  });
+}
+function FinalComp({ C, stubs, plan, setPlan }) {
+  const S = useStyles(C);
+  const years = reportedByYear(stubs);
+  const usable = years.filter(y => y.total != null);
+  const complete = usable.filter(y => y.complete);
+  const need = plan === "classic" ? 1 : 3;
+  const pool = complete.slice().sort((a, b) => b.total - a.total);
+  const picked = pool.slice(0, need);
+  const enough = picked.length === need;
+  const value = enough ? picked.reduce((a, y) => a + y.total, 0) / need : null;
+  const money0 = n => "$" + Math.round(n).toLocaleString();
+  const detected = usable.length ? usable[usable.length - 1].plan : null;
+  const mismatch = detected && ((detected === "Classic") !== (plan === "classic"));
+  const btn = on => ({ padding: "7px 16px", fontSize: "13px", fontWeight: 800, cursor: "pointer",
+    borderRadius: "8px", fontFamily: "inherit",
+    background: on ? C.gold : "transparent", color: on ? "#fff" : C.text,
+    border: `1px solid ${on ? C.gold : C.border}` });
+  return (
+    <div style={{ ...S.card, borderColor: C.gold, marginTop: "16px" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "center", marginBottom: "12px" }}>
+        <div style={S.h}>Reported to CalPERS &mdash; final compensation</div>
+        <div style={{ marginLeft: "auto", display: "flex", gap: "6px" }}>
+          <button style={btn(plan === "classic")} onClick={() => setPlan("classic")}>Classic</button>
+          <button style={btn(plan === "pepra")} onClick={() => setPlan("pepra")}>PEPRA</button>
+        </div>
+      </div>
+      <div style={{ fontSize: "40px", fontWeight: 800, color: enough ? C.gold : C.textDim, fontVariantNumeric: "tabular-nums", lineHeight: 1.1 }}>
+        {enough ? money0(value) : "\u2014"}
+      </div>
+      <div style={{ fontSize: "13px", color: C.textMuted, marginTop: "4px" }}>
+        {plan === "classic"
+          ? (enough ? `Highest full year reported \u2014 ${picked[0].year}` : "Needs one full year of stubs (26 pay periods).")
+          : (enough ? `Average of your three highest full years \u2014 ${picked.map(p => p.year).sort().join(", ")}` : `Needs three full years of stubs. You have ${complete.length}.`)}
+      </div>
+      {mismatch && (
+        <div style={{ ...S.warn, marginTop: "12px" }}>
+          Your stubs say <b>{detected}</b>, but <b>{plan === "classic" ? "Classic" : "PEPRA"}</b> is selected.
+          Your tier is set by when you first entered CalPERS anywhere, not by this button &mdash; switch it to match your stubs.
+        </div>
+      )}
+      {years.length > 0 && (
+        <table style={{ width: "100%", borderCollapse: "collapse", marginTop: "14px" }}>
+          <thead><tr>
+            {["Year", "Pay periods", "Reported to CalPERS", ""].map((h, i) => (
+              <th key={h + i} style={{ ...S.th, textAlign: i >= 1 && i <= 2 ? "right" : "left" }}>{h}</th>
+            ))}
+          </tr></thead>
+          <tbody>
+            {years.map(y => {
+              const used = enough && picked.some(p => p.year === y.year);
+              return (
+                <tr key={y.year} style={{ background: used ? "rgba(154,118,54,0.10)" : "transparent" }}>
+                  <td style={{ ...S.td, fontWeight: 800 }}>{y.year}</td>
+                  <td style={{ ...S.td, textAlign: "right" }}>{y.count}{y.complete ? "" : " of 26"}</td>
+                  <td style={{ ...S.td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{y.total != null ? money0(y.total) : "\u2014"}</td>
+                  <td style={{ ...S.td, fontSize: "11.5px", color: y.complete ? C.textMuted : C.danger }}>
+                    {y.total == null ? "rate not derivable from these stubs"
+                      : !y.complete ? "partial year \u2014 not a final-comp candidate"
+                      : used ? "counted" : "full year"}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      <p style={{ ...S.p, marginTop: "12px", marginBottom: 0, fontSize: "12.5px" }}>
+        <b>This is an estimate, not a CalPERS calculation.</b> CalPERS uses the highest <b>12 consecutive
+        months</b> for Classic and <b>36 consecutive months</b> for PEPRA &mdash; not calendar years. A window
+        straddling two years can land higher than anything shown here. The figures above are recovered from
+        your own PERS deduction divided by your member rate
+        {usable.some(y => y.derived) ? ", and for PEPRA that rate is derived from your stub rather than a published table" : ""}.
+        PEPRA members are also subject to a statutory compensation cap that is not applied here. Confirm
+        anything that matters with CalPERS directly.
+      </p>
+    </div>
+  );
+}
+
 export function MyPaycheck({ C }) {
   const S = useStyles(C);
   const [files, setFiles] = useState([]);
   const { stubs, dupes, unknown } = useMemo(() => analyzeFiles(files), [files]);
   const [open, setOpen] = useState(null);
   const shown = stubs.length === 1 ? stubs : stubs.filter((_, i) => open === i);
+  const [persPlan, setPersPlan] = useState("classic");   // Classic is the default: anyone
+                                                         // first in CalPERS before 1/1/2013.
 
   return (
     <section style={{ marginTop: 0, paddingBottom: "12px" }}>
@@ -506,6 +620,7 @@ export function MyPaycheck({ C }) {
         <StubReader C={C} files={files} setFiles={f => { setFiles(f); setOpen(null); }} title="Your paystubs" rawCollapsed>
           {unknown.length > 0 && <div style={{ ...S.warn, marginTop: "10px" }}>Not a City of Roseville Statement of Earnings, so no summary: {unknown.join(", ")}. Its lines are still under "Show every line".</div>}
           {dupes.length > 0 && <div style={{ ...S.warn, marginTop: "10px" }}>Skipped as duplicate pay periods: {dupes.join(", ")}</div>}
+          {stubs.length > 0 && <FinalComp C={C} stubs={stubs} plan={persPlan} setPlan={setPersPlan} />}
           {stubs.length > 1 && <MultiSummary C={C} stubs={stubs} />}
           {stubs.length > 1 && (
             <div style={{ marginTop: "16px", display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
