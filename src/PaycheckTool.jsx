@@ -475,111 +475,141 @@ function MultiSummary({ C, stubs }) {
 
 
 // ── FINAL COMPENSATION BANNER ────────────────────────────────────────────────
-// Annual pay the City reported to CalPERS, by calendar year, and the final-
-// compensation figure that follows from it.
+// CalPERS final compensation is the highest 12 CONSECUTIVE months (Classic) or 36
+// CONSECUTIVE months (PEPRA) - not calendar years. Roseville pays bi-weekly, so the
+// window is counted in PAY PERIODS back from the member's most recent stub: 26 for
+// twelve months, 78 for thirty-six. Counting periods rather than calendar months is
+// what matches how reportable earnings actually accumulate on a bi-weekly payroll.
 //
-// CAVEAT, stated on the page as well: CalPERS does NOT use calendar years. Final
-// compensation is the highest 12 CONSECUTIVE months (Classic) or 36 CONSECUTIVE
-// months (PEPRA). A calendar-year reading is a good approximation and is what a
-// member can check against their own stubs, but a rolling window straddling two
-// years can land higher. Treat this as an estimate, not a CalPERS calculation.
-const PERIODS_PER_YEAR = 26;   // Roseville pays bi-weekly
-function yearOf(iso) { return (iso && /^\d{4}/.test(iso)) ? iso.slice(0, 4) : null; }
-function reportedByYear(stubs) {
-  const byYear = {};
-  stubs.forEach(st => {
-    const y = yearOf(st.sortKey); if (!y) return;
-    (byYear[y] = byYear[y] || []).push(st);
-  });
-  return Object.keys(byYear).sort().map(y => {
-    const rows = byYear[y].slice().sort((a, b) => (a.sortKey < b.sortKey ? -1 : 1));
-    const last = rows[rows.length - 1].a.pers;
-    // YTD on the last stub of the year is the City's own running total - far more
-    // reliable than summing periods, which silently undercounts any missing stub.
-    const ytd = (last.normalReportableYtd != null || last.specialReportableYtd != null)
-      ? (last.normalReportableYtd || 0) + (last.specialReportableYtd || 0) : null;
-    return {
-      year: y, total: ytd, count: rows.length,
-      complete: rows.length >= PERIODS_PER_YEAR,
-      lastCheck: rows[rows.length - 1].a.info.checkDate,
-      plan: last.plan, derived: !!last.rateDerived,
-    };
-  });
+// Because a rolling window straddles January, the YTD column cannot be used - YTD
+// resets. Each period has to be summed, which means a single missing stub silently
+// understates the result. So every expected period is listed, and the missing ones
+// are called out in red for the member to go find.
+const PERIOD_DAYS = 14;
+const WINDOW_PERIODS = { classic: 26, pepra: 78 };
+const DAY_MS = 86400000;
+function parseIso(iso) { return iso && /^\d{4}-\d{2}-\d{2}$/.test(iso) ? Date.parse(iso + "T00:00:00Z") : null; }
+function fmtIso(ms) {
+  const d = new Date(ms);
+  return (d.getUTCMonth() + 1) + "/" + d.getUTCDate() + "/" + d.getUTCFullYear();
+}
+// Build the window back from the newest stub, matching each expected pay date to an
+// uploaded stub within a few days - check dates shift around holidays, and an exact
+// match would report those as missing.
+function buildWindow(stubs, plan) {
+  const need = WINDOW_PERIODS[plan] || WINDOW_PERIODS.classic;
+  const dated = stubs.map(st => ({ st, ms: parseIso(st.sortKey) })).filter(x => x.ms != null)
+                     .sort((a, b) => a.ms - b.ms);
+  if (!dated.length) return null;
+  const anchor = dated[dated.length - 1];
+  const used = new Set();
+  const periods = [];
+  for (let i = 0; i < need; i++) {
+    const want = anchor.ms - i * PERIOD_DAYS * DAY_MS;
+    let best = null, bestGap = Infinity;
+    dated.forEach((d, idx) => {
+      if (used.has(idx)) return;
+      const gap = Math.abs(d.ms - want);
+      if (gap <= 4 * DAY_MS && gap < bestGap) { best = idx; bestGap = gap; }
+    });
+    if (best != null) used.add(best);
+    periods.push({ want, stub: best != null ? dated[best].st : null });
+  }
+  periods.reverse();                       // oldest first, reads like a calendar
+  const have = periods.filter(p => p.stub);
+  const missing = periods.filter(p => !p.stub);
+  const amountOf = st => {
+    const p = st.a.pers;
+    if (p.normalReportable == null && p.specialReportable == null) return null;
+    return (p.normalReportable || 0) + (p.specialReportable || 0);
+  };
+  const amounts = have.map(p => amountOf(p.stub));
+  const unpriced = amounts.filter(a => a == null).length;
+  const total = amounts.reduce((a, v) => a + (v || 0), 0);
+  const last = dated[dated.length - 1].st.a.pers;
+  return {
+    need, periods, missing, haveCount: have.length, unpriced, total,
+    complete: missing.length === 0 && unpriced === 0,
+    from: periods[0].want, to: periods[periods.length - 1].want,
+    plan: last.plan, derived: !!last.rateDerived,
+    // Extrapolated figure: what the window would total if the missing periods paid
+    // the average of the ones present. Shown as a guide only, never as the answer.
+    projected: have.length ? total / (have.length - unpriced || 1) * need : null,
+  };
 }
 function FinalComp({ C, stubs, plan, setPlan }) {
   const S = useStyles(C);
-  const years = reportedByYear(stubs);
-  const usable = years.filter(y => y.total != null);
-  const complete = usable.filter(y => y.complete);
-  const need = plan === "classic" ? 1 : 3;
-  const pool = complete.slice().sort((a, b) => b.total - a.total);
-  const picked = pool.slice(0, need);
-  const enough = picked.length === need;
-  const value = enough ? picked.reduce((a, y) => a + y.total, 0) / need : null;
+  const w = buildWindow(stubs, plan);
   const money0 = n => "$" + Math.round(n).toLocaleString();
-  const detected = usable.length ? usable[usable.length - 1].plan : null;
+  const detected = (() => { const d = stubs.map(s => s.a.pers.plan).filter(Boolean); return d.length ? d[d.length - 1] : null; })();
   const mismatch = detected && ((detected === "Classic") !== (plan === "classic"));
   const btn = on => ({ padding: "7px 16px", fontSize: "13px", fontWeight: 800, cursor: "pointer",
     borderRadius: "8px", fontFamily: "inherit",
     background: on ? C.gold : "transparent", color: on ? "#fff" : C.text,
     border: `1px solid ${on ? C.gold : C.border}` });
+  if (!w) return null;
+  const months = plan === "classic" ? 12 : 36;
   return (
     <div style={{ ...S.card, borderColor: C.gold, marginTop: "16px" }}>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "center", marginBottom: "12px" }}>
-        <div style={S.h}>Reported to CalPERS &mdash; final compensation</div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", alignItems: "center", marginBottom: "10px" }}>
+        <div style={{ ...S.h, marginBottom: 0 }}>Reported to CalPERS &mdash; final compensation</div>
         <div style={{ marginLeft: "auto", display: "flex", gap: "6px" }}>
-          <button style={btn(plan === "classic")} onClick={() => setPlan("classic")}>Classic</button>
-          <button style={btn(plan === "pepra")} onClick={() => setPlan("pepra")}>PEPRA</button>
+          <button style={btn(plan === "classic")} onClick={() => setPlan("classic")}>Classic &middot; 12 mo</button>
+          <button style={btn(plan === "pepra")} onClick={() => setPlan("pepra")}>PEPRA &middot; 36 mo</button>
         </div>
       </div>
-      <div style={{ fontSize: "40px", fontWeight: 800, color: enough ? C.gold : C.textDim, fontVariantNumeric: "tabular-nums", lineHeight: 1.1 }}>
-        {enough ? money0(value) : "\u2014"}
+
+      <div style={{ fontSize: "40px", fontWeight: 800, color: w.complete ? C.gold : C.textDim, fontVariantNumeric: "tabular-nums", lineHeight: 1.1 }}>
+        {w.complete ? money0(w.total) : money0(w.total)}
       </div>
-      <div style={{ fontSize: "13px", color: C.textMuted, marginTop: "4px" }}>
-        {plan === "classic"
-          ? (enough ? `Highest full year reported \u2014 ${picked[0].year}` : "Needs one full year of stubs (26 pay periods).")
-          : (enough ? `Average of your three highest full years \u2014 ${picked.map(p => p.year).sort().join(", ")}` : `Needs three full years of stubs. You have ${complete.length}.`)}
+      <div style={{ fontSize: "13px", color: w.complete ? C.textMuted : C.danger, marginTop: "4px", fontWeight: w.complete ? 400 : 700 }}>
+        {w.complete
+          ? `${months} months ending ${fmtIso(w.to)} — all ${w.need} pay periods accounted for`
+          : `INCOMPLETE — ${w.haveCount} of ${w.need} pay periods uploaded. This total is low by whatever the ${w.missing.length} missing period${w.missing.length === 1 ? "" : "s"} paid.`}
       </div>
+      {!w.complete && w.projected != null && (
+        <div style={{ fontSize: "12.5px", color: C.textMuted, marginTop: "6px" }}>
+          If the missing periods paid about what the others did, the window would come to roughly <b>{money0(w.projected)}</b>. That is a guide for finding the stubs, not a number to rely on.
+        </div>
+      )}
+
       {mismatch && (
         <div style={{ ...S.warn, marginTop: "12px" }}>
           Your stubs say <b>{detected}</b>, but <b>{plan === "classic" ? "Classic" : "PEPRA"}</b> is selected.
-          Your tier is set by when you first entered CalPERS anywhere, not by this button &mdash; switch it to match your stubs.
+          Your tier is set by when you first entered CalPERS anywhere, not by this button.
         </div>
       )}
-      {years.length > 0 && (
-        <table style={{ width: "100%", borderCollapse: "collapse", marginTop: "14px" }}>
-          <thead><tr>
-            {["Year", "Pay periods", "Reported to CalPERS", ""].map((h, i) => (
-              <th key={h + i} style={{ ...S.th, textAlign: i >= 1 && i <= 2 ? "right" : "left" }}>{h}</th>
+
+      {w.missing.length > 0 && (
+        <div style={{ marginTop: "14px", border: `1px solid ${C.danger}`, borderRadius: "10px", background: "rgba(168,30,30,0.06)", padding: "12px 14px" }}>
+          <div style={{ fontSize: "12px", fontWeight: 800, letterSpacing: "0.06em", textTransform: "uppercase", color: C.danger, marginBottom: "7px" }}>
+            Missing pay periods &mdash; {w.missing.length} to find
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+            {w.missing.map((m, i) => (
+              <span key={i} style={{ fontSize: "12.5px", fontWeight: 700, color: C.danger, background: C.card, border: `1px solid ${C.danger}`, borderRadius: "6px", padding: "3px 9px", fontVariantNumeric: "tabular-nums" }}>
+                {fmtIso(m.want)}
+              </span>
             ))}
-          </tr></thead>
-          <tbody>
-            {years.map(y => {
-              const used = enough && picked.some(p => p.year === y.year);
-              return (
-                <tr key={y.year} style={{ background: used ? "rgba(154,118,54,0.10)" : "transparent" }}>
-                  <td style={{ ...S.td, fontWeight: 800 }}>{y.year}</td>
-                  <td style={{ ...S.td, textAlign: "right" }}>{y.count}{y.complete ? "" : " of 26"}</td>
-                  <td style={{ ...S.td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{y.total != null ? money0(y.total) : "\u2014"}</td>
-                  <td style={{ ...S.td, fontSize: "11.5px", color: y.complete ? C.textMuted : C.danger }}>
-                    {y.total == null ? "rate not derivable from these stubs"
-                      : !y.complete ? "partial year \u2014 not a final-comp candidate"
-                      : used ? "counted" : "full year"}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+          </div>
+          <div style={{ fontSize: "12px", color: C.textMuted, marginTop: "9px" }}>
+            Check dates, give or take a day or two. Pull these from the City's payroll self-service site and open them with the rest &mdash; the figure above corrects itself as they come in.
+          </div>
+        </div>
       )}
+
+      {w.unpriced > 0 && (
+        <div style={{ ...S.warn, marginTop: "12px" }}>
+          {w.unpriced} uploaded stub{w.unpriced === 1 ? " has" : "s have"} no derivable reportable pay, so {w.unpriced === 1 ? "it is" : "they are"} counted as zero. That usually means the PERS deduction lines were not found on {w.unpriced === 1 ? "that stub" : "those stubs"}.
+        </div>
+      )}
+
       <p style={{ ...S.p, marginTop: "12px", marginBottom: 0, fontSize: "12.5px" }}>
-        <b>This is an estimate, not a CalPERS calculation.</b> CalPERS uses the highest <b>12 consecutive
-        months</b> for Classic and <b>36 consecutive months</b> for PEPRA &mdash; not calendar years. A window
-        straddling two years can land higher than anything shown here. The figures above are recovered from
-        your own PERS deduction divided by your member rate
-        {usable.some(y => y.derived) ? ", and for PEPRA that rate is derived from your stub rather than a published table" : ""}.
-        PEPRA members are also subject to a statutory compensation cap that is not applied here. Confirm
-        anything that matters with CalPERS directly.
+        <b>This is an estimate, not a CalPERS calculation.</b> It totals the {w.need} pay periods ending {fmtIso(w.to)},
+        which is the {months}-month window closing on your most recent stub &mdash; not necessarily your <i>highest</i> {months} months.
+        Upload more history and compare windows. Figures are recovered from your own PERS deduction divided by your member rate
+        {w.derived ? ", and for PEPRA that rate is derived from your stub rather than a published table" : ""}.
+        PEPRA members are also subject to a statutory compensation cap that is not applied here. Confirm anything that matters with CalPERS directly.
       </p>
     </div>
   );
