@@ -1,9 +1,11 @@
 // PaycheckTool.jsx — "My Paycheck" (public) and "Pay Audit" (private, code-locked).
 //
 // PRIVACY RULES FOR THIS FILE — do not break these:
-//  1. A paystub is read in the member's own browser. Nothing is uploaded, sent or saved.
-//  2. No member data goes into localStorage, sessionStorage, cookies or the URL.
-//     Everything lives in React state and is gone when the tab closes.
+//  1. A paystub is read in the member's own browser. Nothing is uploaded or sent.
+//  2. Member data goes into sessionStorage ONLY, and never into localStorage, cookies
+//     or the URL. sessionStorage is scoped to the one browser tab and the browser
+//     discards it when that tab closes, so the data is still gone when the tab closes.
+//     See SESSION-ONLY PERSISTENCE below. Nothing is written to disk by this page.
 //  3. The Pay Audit code is a curtain, not a lock. This is a public static site; anyone
 //     who reads the JavaScript can get past it. That is acceptable ONLY because the audit
 //     tab holds no data — it is an empty calculator until Abram types into it.
@@ -12,8 +14,8 @@
 // PDF text is extracted with pdfjs-dist 3.11.174, bundled by Vite (no CDN), loaded only
 // when someone actually opens a PDF. isEvalSupported:false closes CVE-2024-4367.
 
-import { useState, useMemo } from "react";
-import { parseStub, analyze, isRosevilleStub, money as stubMoney, isoDate, CATS, isCalpersStatement, parseCalpersStatement, amsReportable, AMS_CLASSIC_RATE } from "./paystubParser.js";
+import { useState, useMemo, useEffect } from "react";
+import { parseStub, analyze, isRosevilleStub, money as stubMoney, isoDate, CATS, isCalpersStatement, parseCalpersStatement, amsReportable, AMS_CLASSIC_RATE, pensionSplit } from "./paystubParser.js";
 
 // ── Pay Audit unlock code ─────────────────────────────────────────────────────
 // SHA-256 of the code, so the code itself is not sitting in plain text in the bundle.
@@ -121,7 +123,40 @@ function useStyles(C) {
 }
 
 // ── Shared: open one or more PDFs and show what's in them ─────────────────────
-function StubReader({ C, files, setFiles, title, rawCollapsed, children }) {
+// ── SESSION-ONLY PERSISTENCE ─────────────────────────────────────────────────
+// sessionStorage, deliberately NOT localStorage. It survives a refresh - losing 26
+// uploaded stubs to a stray reload is what makes someone give up on this page - but
+// it dies with the tab, so the promise above ("close the tab and it's gone") stays
+// literally true. localStorage would leave a member's pay sitting on a station
+// computer for whoever opens the browser next.
+//
+// Everything here fails soft. Private windows, blocked site data and quota limits
+// all throw, and none of them should break the page: the worst outcome is that a
+// refresh loses the stubs, which is exactly where we started.
+const SS_STUBS = "rff_paycheck_stubs_session";
+const SS_AMS   = "rff_paycheck_ams_session";
+function ssLoad(key) {
+  try {
+    const raw = window.sessionStorage.getItem(key);
+    if (!raw) return null;
+    const v = JSON.parse(raw);
+    return Array.isArray(v) ? v : null;
+  } catch (e) { return null; }
+}
+// Returns true if it stuck. A quota failure clears the key rather than leaving a
+// half-written set that would silently under-report a fiscal year on reload.
+function ssSave(key, value) {
+  try {
+    if (!value || !value.length) { window.sessionStorage.removeItem(key); return true; }
+    window.sessionStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch (e) {
+    try { window.sessionStorage.removeItem(key); } catch (e2) {}
+    return false;
+  }
+}
+
+function StubReader({ C, files, setFiles, title, rawCollapsed, notice, openLabel, addLabel, csvName, children }) {
   const S = useStyles(C);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -159,7 +194,7 @@ function StubReader({ C, files, setFiles, title, rawCollapsed, children }) {
     const max = Math.max(1, ...files.flatMap(f => f.rows.map(r => r.cells.length)));
     const head = ["File", "Page", ...Array.from({ length: max }, (_, i) => "Col " + (i + 1))];
     const body = view.flatMap(f => f.rows.map(r => [f.name, r.page, ...r.cells]));
-    downloadCsv("paystub-data.csv", [head, ...body]);
+    downloadCsv(csvName || "paystub-data.csv", [head, ...body]);
   }
 
   const rawBlock = files.length > 0 && (
@@ -202,13 +237,14 @@ function StubReader({ C, files, setFiles, title, rawCollapsed, children }) {
       <div style={S.h}>{title}</div>
       <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
         <label style={{ ...S.btn, display: "inline-block" }}>
-          {busy ? "Reading…" : files.length ? "Add more paystubs" : "Open paystub PDF(s)"}
+          {busy ? "Reading…" : files.length ? (addLabel || "Add more paystubs") : (openLabel || "Open paystub PDF(s)")}
           <input type="file" accept="application/pdf,.pdf" multiple onChange={onPick} style={{ display: "none" }} disabled={busy} />
         </label>
         {files.length > 0 && <button style={S.btn2} onClick={() => { setFiles([]); setQ(""); }}>Clear</button>}
         {files.length > 0 && <span style={{ fontSize: "12.5px", color: C.textDim }}>{files.length} file{files.length > 1 ? "s" : ""} open</span>}
       </div>
       {err && <div style={{ ...S.warn, marginTop: "10px" }}>{err}</div>}
+      {notice && <div style={{ ...S.warn, marginTop: "10px" }}>{notice}</div>}
       {children}
       {rawBlock && (rawCollapsed
         ? <details style={{ marginTop: "18px" }}><summary style={{ cursor: "pointer", fontSize: "13px", fontWeight: 700, color: C.accent }}>Show every line on the stub</summary>{rawBlock}</details>
@@ -638,9 +674,10 @@ function CalpersReconcile({ C, statements, setStatements, fyRows }) {
       <p style={S.p}>
         In my<b>CalPERS</b> go to <b>Statements &rarr; Annual Member Statements</b> and download the last
         three years as PDFs. Open them below. They are read in your browser like your paystubs &mdash;
-        nothing is uploaded and nothing is kept.
+        nothing is uploaded, and closing the tab clears them.
       </p>
-      <StubReader C={C} files={statements} setFiles={setStatements} title="Your CalPERS statements" rawCollapsed>
+      <StubReader C={C} files={statements} setFiles={setStatements} title="Your CalPERS statements" rawCollapsed
+        openLabel="Open CalPERS statement PDF(s)" addLabel="Add more CalPERS statements" csvName="calpers-statement-data.csv">
         {parsed.some(p => p.error) && (
           <div style={{ ...S.warn, marginTop: "10px" }}>
             {parsed.filter(p => p.error).map((p, i) => <div key={i}>{p.file}: {p.error}</div>)}
@@ -696,6 +733,78 @@ function CalpersReconcile({ C, statements, setStatements, fyRows }) {
           </>
         )}
       </StubReader>
+    </div>
+  );
+}
+// ── WHAT COUNTS TOWARD YOUR PENSION ──────────────────────────────────────────
+// Deliberately not a take-home calculation. No tax, no deductions, no net pay -
+// the retirement calculator does that job with the member's own personal detail.
+// This answers one question: of what the City paid you, how much counts toward
+// your pension, and which MOU provision makes it count.
+function PensionSplit({ C, stubs }) {
+  const S = useStyles(C);
+  const [scope, setScope] = useState("ytd");
+  const latest = stubs.length ? stubs[stubs.length - 1] : null;
+  const split = useMemo(() => latest ? pensionSplit(latest.a, scope) : null, [latest, scope]);
+  if (!split || !split.rows.length) return null;
+  const money = n => "$" + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const money0 = n => "$" + Math.round(n).toLocaleString();
+  const pct = split.gross ? split.yes / split.gross * 100 : 0;
+  const btn = on => ({ padding: "5px 13px", fontSize: "12.5px", fontWeight: 800, cursor: "pointer",
+    borderRadius: "7px", fontFamily: "inherit", background: on ? C.gold : "transparent",
+    color: on ? "#fff" : C.text, border: `1px solid ${on ? C.gold : C.border}` });
+  const Row = ({ r }) => {
+    const col = r.pensionable === true ? C.green : r.pensionable === false ? C.textDim : C.danger;
+    return (
+      <tr>
+        <td style={{ ...S.td, fontWeight: 600 }}>{r.name}</td>
+        <td style={{ ...S.td, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{money(r.amount)}</td>
+        <td style={{ ...S.td, fontSize: "11.5px", color: C.textMuted, whiteSpace: "nowrap" }}>{r.cite}</td>
+        <td style={{ ...S.td, fontSize: "11.5px", color: col }}>{r.why}</td>
+      </tr>
+    );
+  };
+  return (
+    <div style={{ ...S.card, borderColor: C.gold, marginTop: "16px" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "10px", alignItems: "center", marginBottom: "12px" }}>
+        <div style={{ ...S.h, marginBottom: 0 }}>What counts toward your pension</div>
+        <div style={{ marginLeft: "auto", display: "flex", gap: "6px" }}>
+          <button style={btn(scope === "cur")} onClick={() => setScope("cur")}>This pay period</button>
+          <button style={btn(scope === "ytd")} onClick={() => setScope("ytd")}>Year to date</button>
+        </div>
+      </div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", marginBottom: "14px" }}>
+        <Tile C={C} label="Counts toward pension" value={money0(split.yes)} sub={`${pct.toFixed(1)}% of what you were paid`} color={C.green} />
+        <Tile C={C} label="Does not count" value={money0(split.no)} sub="paid, but not pensionable" color={C.textDim} />
+        {split.unk > 0 && <Tile C={C} label="Unclassified" value={money0(split.unk)} sub="not on our list — ask payroll" color={C.danger} />}
+      </div>
+      <div style={{ height: "10px", borderRadius: "5px", overflow: "hidden", display: "flex", border: `1px solid ${C.border}`, marginBottom: "14px" }}>
+        <div style={{ width: pct + "%", background: C.green }} />
+        <div style={{ flex: 1, background: C.border }} />
+      </div>
+      <table style={{ width: "100%", borderCollapse: "collapse" }}>
+        <thead><tr>
+          {["Pay line", scope === "ytd" ? "Year to date" : "This period", "MOU", "Why"].map((h, i) => (
+            <th key={h} style={{ ...S.th, textAlign: i === 1 ? "right" : "left" }}>{h}</th>
+          ))}
+        </tr></thead>
+        <tbody>
+          <tr><td colSpan={4} style={{ ...S.td, background: "rgba(79,122,60,0.10)", fontWeight: 800, fontSize: "11.5px", textTransform: "uppercase", letterSpacing: ".05em", color: C.green }}>Counts</td></tr>
+          {split.rows.filter(r => r.pensionable === true).map((r, i) => <Row key={"y" + i} r={r} />)}
+          <tr><td colSpan={4} style={{ ...S.td, background: "rgba(140,152,166,0.12)", fontWeight: 800, fontSize: "11.5px", textTransform: "uppercase", letterSpacing: ".05em", color: C.textMuted }}>Does not count</td></tr>
+          {split.rows.filter(r => r.pensionable === false).map((r, i) => <Row key={"n" + i} r={r} />)}
+          {split.unk > 0 && <>
+            <tr><td colSpan={4} style={{ ...S.td, background: "rgba(168,30,30,0.08)", fontWeight: 800, fontSize: "11.5px", textTransform: "uppercase", letterSpacing: ".05em", color: C.danger }}>Not classified</td></tr>
+            {split.rows.filter(r => r.pensionable === null).map((r, i) => <Row key={"u" + i} r={r} />)}
+          </>}
+        </tbody>
+      </table>
+      <p style={{ ...S.p, marginTop: "12px", marginBottom: 0, fontSize: "12.5px" }}>
+        This is <b>not</b> a take-home figure &mdash; no tax, no deductions, no net pay. It sorts what the City paid you
+        into what CalPERS counts and what it does not, with the MOU provision behind each. Uniform allowance is
+        reportable for <b>Classic members only</b>. A line in the red block is one our list does not recognise; that is
+        a question for payroll, not proof of an error.
+      </p>
     </div>
   );
 }
@@ -779,11 +888,14 @@ function FinalComp({ C, stubs, plan, setPlan }) {
 
 export function MyPaycheck({ C }) {
   const S = useStyles(C);
-  const [files, setFiles] = useState([]);
+  const [files, setFiles] = useState(() => ssLoad(SS_STUBS) || []);
+  const [tooBig, setTooBig] = useState(false);
   const { stubs, dupes, unknown } = useMemo(() => analyzeFiles(files), [files]);
+  useEffect(() => { setTooBig(!ssSave(SS_STUBS, files)); }, [files]);
   const [open, setOpen] = useState(null);
   const shown = stubs.length === 1 ? stubs : stubs.filter((_, i) => open === i);
-  const [statements, setStatements] = useState([]);
+  const [statements, setStatements] = useState(() => ssLoad(SS_AMS) || []);
+  useEffect(() => { ssSave(SS_AMS, statements); }, [statements]);
   const fyRows = useMemo(() => byFiscalYear(stubs), [stubs]);
   const [persPlan, setPersPlan] = useState("classic");   // Classic is the default: anyone
                                                          // first in CalPERS before 1/1/2013.
@@ -799,7 +911,9 @@ export function MyPaycheck({ C }) {
 
         <div style={{ ...S.privacy, marginTop: "14px" }}>
           <b>Your paystub never leaves your device.</b> This page reads the PDF inside your own browser.
-          Nothing is uploaded, sent to the Union, or saved. Close the tab and it's gone.
+          Nothing is uploaded and nothing is sent to the Union. What you open is held for this browser tab
+          only, so a refresh will not lose your work &mdash; and <b>closing the tab clears it</b>. On a shared
+          or station computer, use Clear when you are done rather than leaving the tab open.
         </div>
 
         <div style={S.card}>
@@ -811,9 +925,11 @@ export function MyPaycheck({ C }) {
           </ol>
         </div>
 
-        <StubReader C={C} files={files} setFiles={f => { setFiles(f); setOpen(null); }} title="Your paystubs" rawCollapsed>
+        <StubReader C={C} files={files} setFiles={f => { setFiles(f); setOpen(null); }} title="Your paystubs" rawCollapsed
+          notice={tooBig ? "That is more than this browser tab will hold, so your stubs are no longer being kept across a refresh. Everything on this page is still correct right now — but if you refresh, you will have to open the files again. Download the CSV if you want a copy." : ""}>
           {unknown.length > 0 && <div style={{ ...S.warn, marginTop: "10px" }}>Not a City of Roseville Statement of Earnings, so no summary: {unknown.join(", ")}. Its lines are still under "Show every line".</div>}
           {dupes.length > 0 && <div style={{ ...S.warn, marginTop: "10px" }}>Skipped as duplicate pay periods: {dupes.join(", ")}</div>}
+          {stubs.length > 0 && <PensionSplit C={C} stubs={stubs} />}
           {stubs.length > 0 && <FinalComp C={C} stubs={stubs} plan={persPlan} setPlan={setPersPlan} />}
           {stubs.length > 0 && <FiscalYears C={C} stubs={stubs} />}
           {stubs.length > 0 && <CalpersReconcile C={C} statements={statements} setStatements={setStatements} fyRows={fyRows} />}

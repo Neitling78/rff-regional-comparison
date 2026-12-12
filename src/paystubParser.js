@@ -290,3 +290,54 @@ export function amsReportable(taxDeferred, rate) {
   const r = rate || CLASSIC_MEMBER_RATE;
   return (taxDeferred == null) ? null : round2(taxDeferred / r);
 }
+
+
+// ═════════════════════════════════════════════════════════════════════════════
+// PENSIONABLE / NOT PENSIONABLE
+// ═════════════════════════════════════════════════════════════════════════════
+// Sorts every earnings line on a stub into what CalPERS counts and what it does
+// not, with the MOU provision behind each call. This is deliberately NOT a
+// take-home calculation - no tax, no deductions, no net. It answers one question:
+// of what the City paid you, how much counts toward your pension.
+//
+// Reporting is required by several separate provisions, not one. Ch.2 Art. XI
+// covers Articles VI-X excluding IX; base pay is payrate under Ch.2 Art. I;
+// regularly scheduled overtime is Ch.2 Art. II A; holiday pay is Ch.3 Art. II C.
+const PENSION_RULES = [
+  // [test, pensionable, MOU cite, short reason]
+  [/^Regular/i,                      true,  "Ch.2 Art. I",     "base pay (payrate)"],
+  [/Used\b/i,                        true,  "Ch.2 Art. I",     "paid leave, at base"],
+  [/Workers Comp/i,                  true,  "Ch.2 Art. I",     "4850 pay, at base"],
+  [/Holiday Buy ?Up|Holiday/i,       true,  "Ch.3 Art. II C",  "holiday pay, base + longevity"],
+  [/FLSA Over 64/i,                  true,  "Ch.2 Art. II A",  "regularly scheduled overtime"],
+  [/Uniform Allowance/i,             true,  "Ch.2 Art. VII",   "Classic members only"],
+  [/Longevity NP/i,                  false, "Ch.2 Art. IX",    "Service Term Bonus - excluded by Art. XI"],
+  [/Longevity$/i,                    true,  "Ch.2 Art. VIII",  "longevity pay"],
+  [/Engineer 5 Perc|Educ|Edu /i,     true,  "Ch.2 Art. VI",    "education / certification"],
+  [/Haz ?Mat|Rescue|Task Force/i,    true,  "Ch.2 Art. VI E/F","hazmat / rescue assignment"],
+  [/Paramedic|Engine Boss/i,         true,  "Ch.2 Art. X",     "paramedic / Engine Boss"],
+  [/Out of Class|Acting/i,           true,  "Ch.2 Art. V",     "out of class, 960 hr/yr cap"],
+  [/^FLSA Overtime/i,                false, "Ch.2 Art. II",    "not regularly scheduled"],
+  [/^Overtime/i,                     false, "Ch.2 Art. II",    "overtime"],
+  [/Cafeteria|Flex/i,                false, "Ch.4 Art. I C",   "cafeteria plan allowance"],
+  [/Life Insurance over 50K|Medicare Employer Wages/i, false, "—", "imputed, not cash"],
+];
+export function classifyPension(name) {
+  for (const [re, pens, cite, why] of PENSION_RULES) if (re.test(name)) return { pensionable: pens, cite, why };
+  return { pensionable: null, cite: "—", why: "not classified — check with payroll" };
+}
+// Walks a stub's earnings lines and returns the split. `which` is "cur" or "ytd".
+export function pensionSplit(a, which) {
+  const k = which === "ytd" ? "ytd" : "cur";
+  const seen = new Set(), rows = [];
+  Object.values(a.byCat || {}).forEach(c => (c.lines || []).forEach(e => {
+    if (seen.has(e.name)) return; seen.add(e.name);
+    const v = e[k] || 0; if (!v) return;
+    rows.push(Object.assign({ name: e.name, amount: v }, classifyPension(e.name)));
+  }));
+  rows.sort((x, y) => y.amount - x.amount);
+  const yes = rows.filter(r => r.pensionable === true).reduce((t, r) => t + r.amount, 0);
+  const no  = rows.filter(r => r.pensionable === false).reduce((t, r) => t + r.amount, 0);
+  const unk = rows.filter(r => r.pensionable === null).reduce((t, r) => t + r.amount, 0);
+  return { rows, yes, no, unk, gross: yes + no + unk };
+}
