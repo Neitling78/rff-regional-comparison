@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect, Fragment } from "react";
 import { buildRecruit, RECRUIT_COLUMNS, recruitDataset, AGENCY_INPUTS, buildAgencies, compute, COLUMNS, LOWER_IS_BETTER, AGENCY_NOTES, COLUMN_NOTES, buildTrueComp, TRUE_COLUMNS, solveTrueRaise, COMP_KEYS, AGENCY_RAW, MOU_LINKS, SALARY_LINKS, DEFAULT_ON_NAMES, DEFAULT_OFF_NAMES, CUSTOM_SPEC, customToRow, RANK_BASE_HRLY, buildRankComparison, pct55, COSUMNES_OPEB_NOTE, LMA_SPECIAL_COMPS, lmaSpecialPct, RAISE_CALC, VERIFIED_LOCKED, OPEN_ITEMS, ROSEVILLE_VERIFIED, ROSE_RANK_RATIO, RANK_INCENTIVES, RANK_OPEN_ITEMS, CLASSIC_PERS, CLASSIC_PERS_SRC, CLASSIC_PERS_NO_CITYPERS, RANK_LONGEVITY, RANK_LONGEVITY_UNSOURCED, PENSIONABLE_KEYS, PENSIONABLE_OTHER_NOTE, ROSEVILLE_SERVICE_PAY, verifiedDataset, verifiedDiff, verifiedImpact, FLSA_LEAVE, TIMEBANK_BRIEF, RETIREE_MEDICAL, retirementValue, pensionTierFor, RETIRE_SOURCES, PEPRA_CAP, UBL_TREATMENT } from "./agencyData.js";
 import { MyPaycheck, PayAudit } from "./PaycheckTool.jsx";
+import { ReadyToRetire } from "./readyToRetire.jsx";
 
 // ── BRAND LOGO ── IAFF Local 1592 crest (transparent PNG, embedded as a data URI).
 // Used as the fixed page-background watermark and the nav mark.
@@ -332,6 +333,52 @@ function rsBases(lma, stepKey) {
 function rsPay(base, lvl, lost) { return base * (1 + lvl + lost) * RS_HRS; }
 
 // ── METHODOLOGY REGISTRY ──────────────────────────────────────────────────────
+function MemberData({ C }) {
+  const card = { background: C.card, border: `1px solid ${C.border}`, borderRadius: "14px", padding: "22px 24px", marginTop: "16px" };
+  const h = { fontSize: "12px", fontWeight: 800, letterSpacing: "0.08em", textTransform: "uppercase", color: C.gold, marginBottom: "10px" };
+  const p = { fontSize: "14px", color: C.textMuted, lineHeight: 1.65, margin: "0 0 10px" };
+  return (
+    <section><div className="wrap">
+      <div style={card}>
+        <div style={h}>Member Data</div>
+        <p style={p}>
+          Headcount, incentives, PERS status and medical tier for the whole Local,
+          with filters and a breakdown by rank.
+        </p>
+        <p style={p}>
+          <b>It does not live on this site.</b> This page is public &mdash; anything
+          put here could be read by anyone. The roster is held in a Google Sheet owned
+          by the Secretary&rsquo;s account. Google checks who you are before anything
+          loads, and only addresses on the Access list get in.
+        </p>
+        {MEMBER_DATA_URL ? (
+          <a href={MEMBER_DATA_URL} target="_blank" rel="noopener noreferrer"
+             style={{ display: "inline-block", marginTop: "6px", background: C.accent, color: "#fff",
+                      padding: "11px 20px", borderRadius: "8px", fontSize: "14px", fontWeight: 700,
+                      textDecoration: "none" }}>
+            Open Member Data &rarr;
+          </a>
+        ) : (
+          <div style={{ background: "rgba(151,114,47,0.08)", border: `1px solid ${C.gold}`,
+                        borderRadius: "10px", padding: "12px 16px", fontSize: "13px",
+                        color: C.text, lineHeight: 1.55, marginTop: "6px" }}>
+            <b>Not connected yet.</b> Once the Member Data app is deployed from the
+            Secretary&rsquo;s Google account, paste its web-app URL into
+            <code style={{ background: C.surface, padding: "1px 5px", borderRadius: "4px",
+                           margin: "0 3px" }}>MEMBER_DATA_URL</code>
+            near the top of <code style={{ background: C.surface, padding: "1px 5px",
+                           borderRadius: "4px" }}>ComparisonTool.jsx</code> and redeploy.
+          </div>
+        )}
+        <p style={{ ...p, marginTop: "14px", fontSize: "12.5px", color: C.textDim }}>
+          Sign in with your <b>@rosevillefirefighters.org</b> address. A personal Gmail
+          will not open it, and neither will a union address that is not on the Access list.
+        </p>
+      </div>
+    </div></section>
+  );
+}
+
 const METHODOLOGIES = [
   { id: "roseville", label: "City 55%", active: true },
   { id: "true55",    label: "True 55%", active: true },
@@ -346,17 +393,30 @@ const METHODOLOGIES = [
   { id: "retmed",    label: "Retiree Medical", active: true, private: true },
   { id: "recruit",   label: "Recruitment", active: true },
   { id: "paycheck",  label: "My Paycheck", active: true },
+  { id: "ready",     label: "Am I Ready?", active: true },
   { id: "strategies",label: "Strategies", active: true, private: true },
   { id: "payaudit",  label: "Pay Audit", active: true, private: true },
   { id: "ranksep",   label: "Rank Separation", active: true },
+  { id: "memberdata",label: "Member Data", active: true, private: true },
 ];
 // Tabs that render their own content. A tab added to METHODOLOGIES but not listed
 // here falls through to the "reserved and not populated yet" placeholder, which is
 // exactly the bug the old hand-maintained !== chain kept producing.
 const BUILT_TABS = ["roseville","true55","strategies","total4yr","truecost","otvalue",
-  "engineer","captain","bc","timebank","flsaleave","retmed","recruit","paycheck","payaudit","ranksep"];
+  "engineer","captain","bc","timebank","flsaleave","retmed","recruit","paycheck","ready","payaudit","ranksep","memberdata"];
 const EMPTY_VERIFY = Object.freeze({}); // Verification tab retired - see note at verifyData
-const ADMIN_PIN = "1592"; // change to any code; private tabs + all editing unlock with this PIN
+// ── MEMBER DATA ──────────────────────────────────────────────────────────────
+// The roster itself is NOT in this repo and never will be. This repo is public:
+// anything committed here is readable by anyone, forever, including after a
+// delete. The roster lives in a Google Sheet owned by secretary@rosevillefire
+// fighters.org, reached through an Apps Script web app that Google gates in two
+// ways - the deployment is limited to the rosevillefirefighters.org domain, and
+// the script checks the signed-in address against the Access tab in that sheet.
+//
+// This tab is only a signpost. Paste the deployed web-app URL below to light it
+// up. Leaving it blank is safe; the tab just says it is not connected yet.
+const MEMBER_DATA_URL = "https://script.google.com/a/macros/rosevillefirefighters.org/s/AKfycbxKJ131OEbRE9RTamfl7mLzlV0l8lXSOETQq9vd8B2CUa0t1IH5sJpzA3nslsFDmPtKNg/exec";
+const ADMIN_PIN = "2001"; // change to any code; private tabs + all editing unlock with this PIN
 // How long one PIN entry keeps the tool unlocked. The unlock survives a reload and
 // then expires on its own, so a laptop left open at a meeting re-locks without anyone
 // remembering to click the lock. Change this one number to change the timeout.
@@ -778,7 +838,7 @@ export default function ComparisonTool() {
     }
     const mins = Math.round(ADMIN_TTL_MS / 60000);
     const p = (typeof window !== "undefined")
-      ? window.prompt("Enter admin PIN to unlock editing & private tabs.\nStays unlocked for " + mins + " minutes.")
+      ? window.prompt("Enter admin PIN to unlock editing & private tabs.\nHint: year Abe graduated college.\nStays unlocked for " + mins + " minutes.")
       : null;
     if (p === ADMIN_PIN) {
       try { localStorage.setItem(ADMIN_KEY, String(Date.now() + ADMIN_TTL_MS)); } catch (e) {}
@@ -1384,7 +1444,9 @@ export default function ComparisonTool() {
             </>
           )}
 
+          {activeMethodology === "memberdata" && admin && <MemberData C={C} />}
           {activeMethodology === "paycheck" && <MyPaycheck C={C} />}
+          {activeMethodology === "ready" && <ReadyToRetire C={C} />}
           {activeMethodology === "payaudit" && admin && <PayAudit C={C} />}
 
           {BUILT_TABS.indexOf(activeMethodology) === -1 && (
