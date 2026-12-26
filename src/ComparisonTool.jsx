@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect, Fragment } from "react";
 import { buildRecruit, RECRUIT_COLUMNS, recruitDataset, AGENCY_INPUTS, buildAgencies, compute, COLUMNS, LOWER_IS_BETTER, AGENCY_NOTES, COLUMN_NOTES, buildTrueComp, TRUE_COLUMNS, solveTrueRaise, COMP_KEYS, AGENCY_RAW, MOU_LINKS, SALARY_LINKS, DEFAULT_ON_NAMES, DEFAULT_OFF_NAMES, CUSTOM_SPEC, customToRow, RANK_BASE_HRLY, buildRankComparison, pct55, COSUMNES_OPEB_NOTE, LMA_SPECIAL_COMPS, lmaSpecialPct, RAISE_CALC, VERIFIED_LOCKED, OPEN_ITEMS, ROSEVILLE_VERIFIED, ROSE_RANK_RATIO, RANK_INCENTIVES, RANK_OPEN_ITEMS, CLASSIC_PERS, CLASSIC_PERS_SRC, CLASSIC_PERS_NO_CITYPERS, RANK_LONGEVITY, RANK_LONGEVITY_UNSOURCED, PENSIONABLE_KEYS, PENSIONABLE_OTHER_NOTE, ROSEVILLE_SERVICE_PAY, verifiedDataset, verifiedDiff, verifiedImpact, FLSA_LEAVE, TIMEBANK_BRIEF, RETIREE_MEDICAL, retirementValue, pensionTierFor, RETIRE_SOURCES, PEPRA_CAP, UBL_TREATMENT } from "./agencyData.js";
 import { MyPaycheck, PayAudit } from "./PaycheckTool.jsx";
 import { ReadyToRetire } from "./readyToRetire.jsx";
+import { MerpTool } from "./MerpTool.jsx";
 
 // ── BRAND LOGO ── IAFF Local 1592 crest (transparent PNG, embedded as a data URI).
 // Used as the fixed page-background watermark and the nav mark.
@@ -394,6 +395,7 @@ const METHODOLOGIES = [
   { id: "recruit",   label: "Recruitment", active: true },
   { id: "paycheck",  label: "My Paycheck", active: true },
   { id: "ready",     label: "Am I Ready?", active: true },
+  { id: "merp",      label: "MERP vs PERS", active: true, private: true },
   { id: "strategies",label: "Strategies", active: true, private: true },
   { id: "payaudit",  label: "Pay Audit", active: true, private: true },
   { id: "ranksep",   label: "Rank Separation", active: true },
@@ -403,7 +405,7 @@ const METHODOLOGIES = [
 // here falls through to the "reserved and not populated yet" placeholder, which is
 // exactly the bug the old hand-maintained !== chain kept producing.
 const BUILT_TABS = ["roseville","true55","strategies","total4yr","truecost","otvalue",
-  "engineer","captain","bc","timebank","flsaleave","retmed","recruit","paycheck","ready","payaudit","ranksep","memberdata"];
+  "engineer","captain","bc","timebank","flsaleave","retmed","recruit","paycheck","ready","merp","payaudit","ranksep","memberdata"];
 const EMPTY_VERIFY = Object.freeze({}); // Verification tab retired - see note at verifyData
 // ── MEMBER DATA ──────────────────────────────────────────────────────────────
 // The roster itself is NOT in this repo and never will be. This repo is public:
@@ -1447,6 +1449,7 @@ export default function ComparisonTool() {
           {activeMethodology === "memberdata" && admin && <MemberData C={C} />}
           {activeMethodology === "paycheck" && <MyPaycheck C={C} />}
           {activeMethodology === "ready" && <ReadyToRetire C={C} />}
+          {activeMethodology === "merp" && admin && <MerpTool C={C} />}
           {activeMethodology === "payaudit" && admin && <PayAudit C={C} />}
 
           {BUILT_TABS.indexOf(activeMethodology) === -1 && (
