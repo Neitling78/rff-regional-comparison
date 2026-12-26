@@ -22,7 +22,7 @@ export function MerpTool({ C }) {
         <b>Eboard members or designees only.</b> Estimates, never a guarantee of any benefit.
         Do not share outside the Executive Board without the MERP Trustee&rsquo;s approval.
       </div>
-      <iframe title="MERP vs PERS sick-leave calculator" srcDoc={merpHtml} sandbox="allow-scripts"
+      <iframe title="MERP vs PERS sick-leave calculator" srcDoc={merpHtml} sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox"
               style={{ width: "100%", height: `${height}px`, border: 0, marginTop: "12px", background: "transparent" }} />
     </div></section>
   );
