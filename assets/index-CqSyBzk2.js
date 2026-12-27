@@ -634,6 +634,13 @@ details.notice ul{margin:0 0 8px;padding-left:20px;font-size:14px}
 .g>div{display:flex;flex-direction:column;justify-content:flex-end}
 .cost{display:block;margin-top:2px;font-size:14px;font-weight:700;color:var(--red)}
 .hint a{color:var(--blue);font-weight:700}
+.be{border:2px solid var(--gold);background:light-dark(#fff8e6,#2a2410);border-radius:10px;padding:14px 16px;margin-top:16px}
+.be h3{margin:0 0 8px;font-size:18px}
+.be-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.be-grid>div{display:flex;flex-direction:column;gap:2px}
+.be .lbl{font-size:14px;font-weight:700;color:var(--mute)}
+.be .big{font-size:clamp(24px,5vw,32px);font-weight:800;line-height:1.15;color:var(--ink)}
+.be p{margin:8px 0 0;font-size:15px}
 .chk label{display:flex;align-items:center;gap:8px;font-weight:600;min-height:44px}
 .chk input{width:auto;min-height:0}
 .card p{margin:6px 0 0;font-size:15px}
@@ -682,11 +689,11 @@ body.embedded{padding-bottom:16px}
 <div><label for="meth">Age factors</label><select id="meth"><option value="mid" selected>Mid-year (Trustee convention)</option><option value="exact">Exact age from birth date</option><option value="whole">Whole age (Trustee spreadsheet)</option></select></div>
 <div><label for="cmo">Months of MERP contributions<span class="hint">Blank = today to retirement.</span></label><input id="cmo" type="number" min="0" max="480" step="1" placeholder="Auto"></div>
 <div><label for="age">Current age<span class="hint">Used only if birth date is blank.</span></label><input id="age" type="number" min="18" max="70" step="1" value="48"></div>
-<div><label for="lon">Longevity % in payout rate<span class="hint">Blank = MOU Art. VIII by service.</span></label><input id="lon" type="number" min="0" max="15" step="0.5" placeholder="Auto"></div>
+<div><label for="lon">Longevity % in payout rate<span class="hint">Blank = MOU Art. VIII by service. Service Term Bonus does not count.</span></label><input id="lon" type="number" min="0" max="15" step="0.5" placeholder="Auto"></div>
 <div><label for="vrate">Vacation payout rate</label><select id="vrate"><option value="base" selected>Base only</option><option value="lon">Base + longevity</option></select></div>
 <div><label for="lump">Lump sum into MERP ($)<span class="hint">Blank = calculated from your hours.</span></label><input id="lump" type="number" min="0" step="100" placeholder="Calculated"></div>
 <div><label for="hpd">Hours per day for PERS credit</label><input id="hpd" type="number" min="1" max="24" step="0.1" value="8"></div>
-<div><label for="infl">PERS increase per year (%)<span class="hint">For break-even only.</span></label><input id="infl" type="number" min="0" max="10" step="0.5" value="2"></div>
+<div><label for="infl">PERS increase per year (%)<span class="hint">Grows the PERS credit for the 15-year figure and break-even.</span></label><input id="infl" type="number" min="0" max="10" step="0.5" value="2"></div>
 <div class="chk"><label><input id="vacin" type="checkbox" checked> Put vacation into MERP</label></div>
 <div class="chk"><label><input id="split" type="checkbox"> Also credit unpaid sick hours to PERS</label></div>
 </div>
@@ -700,7 +707,6 @@ body.embedded{padding-bottom:16px}
 <li>COBRA at $25 per unit (Greg's email; not in the Plan text).</li>
 <li>PERS: Roseville's formula tiers and dates, whether Roseville elected §20965, how CalPERS turns 24-hour-shift hours into days, and the 90% cap.</li>
 <li>2028 market adjustment (survey 9/1/2027). The MOU says 7.5% Engineer-over-Firefighter in 2027 (A.2) but 10% in A.3–A.4; read here as 7.5% in 2027, 10% from 2028.</li>
-<li>Whether Service Term Bonus counts as longevity for hires on or after 1/1/2017.</li>
 </ul>
 <p class="calc">Sources: IAFF MERP Plan Document (2025 restatement) and the Trustee spreadsheet; Roseville MOU Ch. 2 Art. I, Ch. 3 Art. II–III, Art. VIII; Roseville Municipal Code § 3.07.150; Gov. Code §20965. CalPERS uses age in quarter years.</p>
 </details>
@@ -845,7 +851,7 @@ function mouTier(d){
 const TIERTEXT={1:'Tier 1 (hired before 1/1/2004): City retiree medical up to $1,200 a month, 2% escalator from 1/1/2013 (MOU Art. II.B).',2:'Tier 2 (1/1/2004 to 12/31/2011): up to $1,200 a month, 2% escalator, on the vesting schedule (MOU Art. II.C).',3:'Tier 3 (1/1/2012 to 8/14/2015): $720 a month, 2% escalator, on the vesting schedule (MOU Art. II.D).',4:'Tier 4 (on or after 8/15/2015): RHS account funded by your 1%-to-5% contributions, plus City $100 a month after five years (MOU Art. II.F).'};
 function longevity(svc,hire){
   if(!blank('lon')) return {pct:num('lon')/100,note:'Longevity entered by you: '+num('lon')+'%.'};
-  if(hire>=new Date(2017,0,1)) return {pct:0,note:'Hired on or after 1/1/2017: MOU Art. VIII longevity does not apply. Whether the Service Term Bonus counts in the payout rate is unverified; enter it above to test.'};
+  if(hire>=new Date(2017,0,1)) return {pct:0,note:'Hired on or after 1/1/2017: MOU Art. VIII longevity does not apply, and the Service Term Bonus does not count toward sick or vacation payouts, so the payout rate is base pay.'};
   if(svc>=20) return {pct:.075,note:'Years 20+: 7.5% (MOU Art. VIII).'};
   if(svc>=15) return {pct:.05,note:'Years 15–19: 5.0% (MOU Art. VIII).'};
   if(svc>=10) return {pct:.025,note:'Years 10–14: 2.5% (MOU Art. VIII).'};
@@ -946,13 +952,18 @@ function render(){
   const persMo=persOK?pa.add:0, persAfter=persMo*(1-t);
   const splitAfter=persOK?ps.add*(1-t):0;
   const infl=num('infl')/100;
+  const grow15=Math.pow(1+infl,15), pers15=persAfter*grow15, pers15gross=persMo*grow15;   // PERS credit after 15 years of increases; MERP does not grow
   const mAt=(a,pre,post)=>a<65?pre:post;
-  let beYear=null, cumP=0, cumM=0;
+  let beYear=null, cumP=0, cumM=0, crossYear=null, beMax=0, beMaxYear=0;
+  if(leavePre!==null && persAfter>0){
+    for(let y=1;y<=40;y++){ const a=ret+y-1; if(persAfter*Math.pow(1+infl,y-1) > mAt(a,leavePre,leavePost)){crossYear=y;break;} }
+  }
   if(leavePre!==null && persAfter>0){
     for(let y=1;y<=40;y++){
       const a=ret+y-1;
       cumP+=persAfter*12*Math.pow(1+infl,y-1);
       cumM+=mAt(a,leavePre,leavePost)*12;
+      if(cumM-cumP>beMax){beMax=cumM-cumP;beMaxYear=y;}
       if(cumP>=cumM){beYear=y;break;}
     }
   }
@@ -976,7 +987,7 @@ function render(){
   } else if(persOK && pa.capped && persAfter<=0.005){
     verdict=\`Put sick leave in MERP. As PERS credit it adds $0, because your pension is already at the \${capPct}% cap. In MERP it buys \${monthly(leavePre,leavePost)}, tax-free for medical.\`;
   } else {
-    verdict = \`Your sick leave alone buys \${usd2(leavePre)} /mo in MERP (tax-free, for medical) or \${usd2(persAfter)} /mo as PERS credit (after tax). \`+(leavePre>persAfter?'MERP pays more per month.':'PERS pays more per month.');
+    verdict = \`Your sick leave alone buys \${usd2(leavePre)} /mo in MERP (tax-free, for medical, never increases) or \${usd2(persAfter)} /mo as PERS credit (after tax), growing to \${usd2(pers15)} /mo in 15 years. \`+(leavePre>persAfter?'MERP pays more per month at retirement.':'PERS pays more per month at retirement.')+(beYear?\` PERS catches up in year \${beYear}.\`:'');
     if(option>1) verdict+=\` After 65 the MERP figure drops to \${usd2(leavePost)}.\`;
   }
   const splitBlock = split ? \`<div class="warn"><b>If the unpaid hours can also go to PERS (unverified):</b> MERP gets the \${Math.round(pct*100)}% payout (\${monthly(leavePre??0,leavePost??0)} from leave) <b>plus</b> \${unpaidHrs.toFixed(0)} unpaid hours to PERS = \${addYrsSplit.toFixed(2)} yrs, \${usd2(splitAfter)} a month after tax\${persOK&&ps.capped?' (at the cap)':''}. Combined: about \${usd2((leavePre??0)+splitAfter)} a month. Only valid if the City and CalPERS allow both.</div>\` : '';
@@ -996,10 +1007,20 @@ function render(){
 
   const merpSub = merpShort
     ? \`Short by \${mm.gapAfterCobra.toFixed(0)} units after COBRA. Leave needed: \${usd(mm.leaveNeeded)}; you have \${usd(gross)}.\`
-    : (option>1?\`\${usd2(merpPost)} /mo after 65. \`:'')+\`\${optTxt}, \${spTxt}. Tax-free, for medical.\`;
+    : (option>1?\`\${usd2(merpPost)} /mo after 65. \`:\`Same \${usd2(merpPre)} /mo in 15 years (no increases). \`)+\`\${optTxt}, \${spTxt}. Tax-free, for medical.\`;
   const persSub = !persOK ? \`No PERS benefit before age \${P.min}.\`
     : (pa.capped && persMo<=0.005) ? \`Your pension is already at the \${capPct}% cap.\`
-    : \`After tax. Adds \${addYrs.toFixed(2)} years of service.\`;
+    : \`After tax. In 15 years: <b>\${usd2(pers15)} /mo</b> (\${(infl*100).toFixed(1)}% a year). Adds \${addYrs.toFixed(2)} years of service.\`;
+  const ageAt=y=>ret+y-1;
+  let beBox;
+  if(leavePre===null) beBox='<p>No comparison: MERP is not reached (short of 5 years).</p>';
+  else if(!persOK) beBox=\`<p>No PERS benefit before age \${P.min}.</p>\`;
+  else if(persAfter<=0.005) beBox=\`<p class="big">Never.</p><p>Your pension is already at the \${capPct}% cap, so service credit adds $0. MERP pays \${usd2(leavePre)} /mo from your sick leave.</p>\`;
+  else beBox=\`<div class="be-grid">
+      <div><span class="lbl">PERS monthly passes MERP</span><span class="big">\${crossYear?'Year '+crossYear:'Not in 40 yrs'}</span><span>\${crossYear?'age '+ageAt(crossYear)+' · '+usd2(persAfter*Math.pow(1+infl,crossYear-1))+' vs '+usd2(mAt(ageAt(crossYear),leavePre,leavePost))+' /mo':''}</span></div>
+      <div><span class="lbl">Total PERS paid catches up to MERP</span><span class="big">\${beYear?'Year '+beYear:'Not in 40 yrs'}</span><span>\${beYear?'age '+ageAt(beYear):''}</span></div>
+      <div><span class="lbl">Until then MERP is ahead by up to</span><span class="big">\${usd(beMax)}</span><span>total, around year \${beMaxYear}</span></div>
+    </div><p class="calc">PERS \${usd2(persAfter)} /mo after tax, growing \${(infl*100).toFixed(1)}% a year, vs MERP \${usd2(leavePre)} /mo from sick leave, flat. If you expect to live past about age \${beYear?ageAt(beYear):'—'}, PERS pays more in total.</p>\`;
   const row=(k,v)=>\`<div><span>\${k}</span><b>\${v}</b></div>\`;
   const merpDetail = \`<div class="card p"><h3>MERP: how it adds up</h3><div class="kv">
       \${row(\`Top-step rate, \${PERIODS[per].lbl}\`, '$'+RATE[rank].toFixed(4)+' + '+(L.pct*100).toFixed(1)+'% longevity = '+usd2(hourly))}
@@ -1019,12 +1040,15 @@ function render(){
       \${row(\`Sick credit (\${hrs} hrs ÷ \${hpd} × 0.004)\`, '+'+addYrs.toFixed(2)+' yrs')}
       \${row('Pension without it', usd2(pa.before)+' /mo ('+(pa.pctBefore*100).toFixed(1)+'%)')}
       \${row('Pension with it', usd2(pa.after)+' /mo ('+(pa.pctAfter*100).toFixed(1)+'%)')}
+      \${row('Sick credit now, before / after tax', usd2(persMo)+' / '+usd2(persAfter)+' /mo')}
+      \${row(\`Sick credit in 15 years (\${(infl*100).toFixed(1)}% a year)\`, usd2(pers15gross)+' / '+usd2(pers15)+' /mo')}
       \${row('Cap', capPct==null?'None':capPct+'% of final pay')}
     </div></div>\` : \`<div class="card p"><h3>PERS</h3><p>This formula pays nothing before age \${P.min}. Your age at retirement is \${ret}.</p></div>\`;
   o.innerHTML=\`<div class="cols">
     <div class="card"><h3>MERP benefit</h3><div class="num">\${merpShort?'Short of 5 years':usd2(merpPre)+' /mo'}</div><p>\${merpSub}</p></div>
     <div class="card"><h3>PERS sick-leave credit</h3><div class="num">\${persOK?usd2(persAfter)+' /mo':'Not eligible'}</div><p>\${persSub}</p></div>
   </div>
+  <div class="be"><h3>If you put your sick leave toward PERS: break-even</h3>\${beBox}</div>
   <div class="warn"><b>Bottom line:</b> \${verdict}</div>
   \${splitBlock}
   <div class="cols">\${merpDetail}\${persDetail}</div>
@@ -1032,7 +1056,7 @@ function render(){
   <details class="adv"><summary>More detail</summary>
     \${cobraBlock}
     \${rateCard}
-    <div class="card p"><h3>Break-even and cash</h3><p>\${beText} PERS credit grows \${(infl*100).toFixed(1)}% a year; the MERP benefit is flat.</p><p>Cash instead of MERP: \${usd(gross)} gross, about \${usd(gross*(1-t))} after \${Math.round(t*100)}% tax.</p></div>
+    <div class="card p"><h3>Cash instead</h3><p>Cash instead of MERP: \${usd(gross)} gross, about \${usd(gross*(1-t))} after \${Math.round(t*100)}% tax.</p></div>
     <div class="card p"><h3>City retiree medical (MOU Art. II)</h3><p>\${TIERTEXT[tier]}</p><p>\${medLine}</p><p><b>Medical total at retirement:</b> MERP \${usd2(merpForMed)} + City \${usd2(medN.mo)} = <b>\${usd2(merpForMed+medN.mo)} /mo</b>. Whether MERP can pay premiums is not yet confirmed.</p></div>
   </details>\`;
 }
